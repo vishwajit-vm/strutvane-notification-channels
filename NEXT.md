@@ -30,6 +30,8 @@ Branch: `feat/notification-channels-0.1` (from `origin/main`, which held only RE
 
 - Security review of the follow-ups (no critical; one high, one medium, four low): fixed with tests in the same change. Daily caps count the tenant first and a refused text no longer uses the app's cap; recipient and daily refusals are permanent (never re-queued); only the channel limit re-queues; one delivery is deferred at most 5 times in 3 days (`DeferralBudget`); embedded IPv4 forms of the extra address refused; no in-process retry of a 5xx when `retryAmbiguous` is false; the sent record is read under every keyring key. Icons and badges stay allowed on other hosts (documented).
 
+- Gate 3x green on 61759af under the shared lock (2026-12-29 04:08–04:13 IST): 213 tests in 8 files each run, coverage 96.73 / 91.32 / 98.14 / 98.1, build ok *(agent-reported)*.
+
 ## Next
 - Coordinator re-runs the gate and merges.
 
