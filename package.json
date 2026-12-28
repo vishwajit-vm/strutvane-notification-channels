@@ -1,0 +1,192 @@
+{
+  "name": "@strutvane/notification-channels",
+  "version": "0.0.0",
+  "description": "Slack, Microsoft Teams, SMS and web push channels for Strutvane notifications, with a per-user preference centre (opt-in/out per type and channel, quiet hours), SSRF-guarded delivery and per-channel rate limits.",
+  "keywords": [
+    "strutvane",
+    "notifications",
+    "slack",
+    "teams",
+    "sms",
+    "twilio",
+    "web-push",
+    "vapid",
+    "preferences"
+  ],
+  "homepage": "https://github.com/vishwajit-vm/strutvane-notification-channels#readme",
+  "bugs": {
+    "url": "https://github.com/vishwajit-vm/strutvane-notification-channels/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vishwajit-vm/strutvane-notification-channels.git"
+  },
+  "license": "MIT",
+  "author": "Vishwajit Mall",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "default": "./dist/index.mjs"
+    },
+    "./provider": {
+      "types": "./dist/provider.d.mts",
+      "default": "./dist/provider.mjs"
+    },
+    "./installer": {
+      "types": "./dist/installer.d.mts",
+      "default": "./dist/installer.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=24.3"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "npm",
+      "version": ">=11.19.0",
+      "onFail": "error"
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "build": "tsdown",
+    "ci": "biome check . && tsc --noEmit && vitest run --coverage && tsdown",
+    "changeset": "changeset",
+    "version-packages": "changeset version",
+    "release": "changeset publish",
+    "test:perf": "vitest run --config vitest.perf.config.ts"
+  },
+  "peerDependencies": {
+    "@strutvane/framework": "^0.5.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.7",
+    "@changesets/cli": "3.0.3",
+    "@electric-sql/pglite": "0.5.16",
+    "@strutvane/framework": "0.5.8",
+    "@types/node": "24.19.2",
+    "@vitest/coverage-v8": "5.1.0",
+    "fast-check": "4.10.2",
+    "tsdown": "0.23.7",
+    "typescript": "6.0.3",
+    "vitest": "5.1.0"
+  },
+  "strutvane": {
+    "manifestVersion": 1,
+    "id": "notification-channels",
+    "displayName": "Notification channels",
+    "description": "Slack, Teams, SMS and web push for notifications, with a preference centre and quiet hours",
+    "category": "communication",
+    "tags": [
+      "notifications",
+      "slack",
+      "teams",
+      "sms",
+      "web-push",
+      "preferences"
+    ],
+    "kind": "package",
+    "docs": "https://github.com/vishwajit-vm/strutvane-notification-channels#readme",
+    "framework": "^0.5.0",
+    "compat": "^0.5.0",
+    "installer": "./dist/installer.mjs",
+    "installs": {
+      "config": [
+        "config/notification-channels.ts"
+      ],
+      "env": [
+        "SMS_DRIVER",
+        "SMS_FROM",
+        "TWILIO_ACCOUNT_SID",
+        "TWILIO_AUTH_TOKEN",
+        "TWILIO_API_KEY",
+        "TWILIO_API_SECRET",
+        "TWILIO_MESSAGING_SERVICE_SID",
+        "VAPID_PUBLIC_KEY",
+        "VAPID_PRIVATE_KEY",
+        "VAPID_SUBJECT"
+      ],
+      "migrations": [
+        "create_notification_preferences_table",
+        "create_notification_quiet_hours_table",
+        "create_notification_push_subscriptions_table"
+      ],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/_notification-channels/preferences"
+        },
+        {
+          "method": "PUT",
+          "path": "/api/_notification-channels/preferences"
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/_notification-channels/preferences"
+        },
+        {
+          "method": "GET",
+          "path": "/api/_notification-channels/preferences/changes"
+        },
+        {
+          "method": "GET",
+          "path": "/api/_notification-channels/quiet-hours"
+        },
+        {
+          "method": "PUT",
+          "path": "/api/_notification-channels/quiet-hours"
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/_notification-channels/quiet-hours"
+        },
+        {
+          "method": "GET",
+          "path": "/api/_notification-channels/push-subscriptions"
+        },
+        {
+          "method": "POST",
+          "path": "/api/_notification-channels/push-subscriptions"
+        },
+        {
+          "method": "POST",
+          "path": "/api/_notification-channels/push-subscriptions/forget"
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/_notification-channels/push-subscriptions/{id}"
+        },
+        {
+          "method": "GET",
+          "path": "/api/_notification-channels/web-push/key"
+        }
+      ],
+      "providers": [
+        "@strutvane/notification-channels/provider"
+      ]
+    }
+  },
+  "allowScripts": {
+    "esbuild@0.18.20": true,
+    "esbuild@0.25.12": true,
+    "esbuild@0.28.2": true,
+    "fsevents@2.3.3": false
+  }
+}
