@@ -34,8 +34,11 @@ export const NOTIFIABLE_ID: RegExp = /^[\x21-\x7e]{1,64}$/
 /** The wildcard a preference row uses for "every type" or "every channel". */
 export const ANY = '*'
 
-/** The config key (`config/notification-channels.ts`). */
-export const CONFIG_KEY = 'notification-channels'
+/**
+ * The config key: `config/notification-channels.ts`, listed as `notificationChannels` in
+ * `config/index.ts` (the framework's installer patcher needs an identifier; the add-ons use camelCase).
+ */
+export const CONFIG_KEY = 'notificationChannels'
 
 /** The default API path; its last segment starts with `_` so it never meets a resource route. */
 export const DEFAULT_PATH = '/api/_notification-channels'

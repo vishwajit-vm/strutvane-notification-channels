@@ -41,8 +41,11 @@ import {
 } from './input.ts'
 import { json, problem, problemFrom } from './respond.ts'
 
-/** Writes one user may make per minute (all write routes together). */
-export const WRITES_PER_MINUTE = 60
+/**
+ * Writes one user may make per minute (all write routes together). Below the framework's own
+ * `throttle:api` default, so a single user can't use up the shared budget with preference writes.
+ */
+export const WRITES_PER_MINUTE = 30
 
 /**
  * What the handlers need.

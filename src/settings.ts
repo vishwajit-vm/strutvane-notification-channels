@@ -315,10 +315,10 @@ export function checkTwilio(twilio: TwilioSettings, from: string | undefined): v
  *
  * @throws NcError `nc_invalid_config` naming the setting
  * @example
- * const settings = resolveSettings(app.configRepository.get('notification-channels'))
+ * const settings = resolveSettings(app.configRepository.get('notificationChannels'))
  */
 export function resolveSettings(value: unknown): NcSettings {
-  const raw = objectAt(value, 'notification-channels', [
+  const raw = objectAt(value, 'notificationChannels', [
     'channels',
     'http',
     'slack',

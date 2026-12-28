@@ -189,7 +189,10 @@ export function migrationSources(
         t.string('channel', 32)
         t.boolean('enabled')
         t.timestamps()
-        t.unique(['notifiable_type', 'notifiable_id', 'notification_type', 'channel'])
+        t.unique(
+          ['notifiable_type', 'notifiable_id', 'notification_type', 'channel'],
+          'notification_preferences_choice_unique',
+        )
 ${footer(PREFERENCES_TABLE)}`,
     quietHours: `${header(QUIET_HOURS_TABLE, 'Per-user quiet hours')}${tenant}        t.string('notifiable_type', 64)
         t.string('notifiable_id', 64)
@@ -197,7 +200,7 @@ ${footer(PREFERENCES_TABLE)}`,
         t.string('ends_at', 5)
         t.string('timezone', 64)
         t.timestamps()
-        t.unique(['notifiable_type', 'notifiable_id'])
+        t.unique(['notifiable_type', 'notifiable_id'], 'notification_quiet_hours_subject_unique')
 ${footer(QUIET_HOURS_TABLE)}`,
     push: `${header(PUSH_TABLE, 'Browser push subscriptions; endpoint_hash (SHA-256) is the unique key')}${tenant}        t.string('notifiable_type', 64)
         t.string('notifiable_id', 64)
@@ -208,7 +211,7 @@ ${footer(QUIET_HOURS_TABLE)}`,
         t.timestamp('last_used_at').nullable()
         t.timestamps()
         t.unique(['endpoint_hash'])
-        t.index(['notifiable_type', 'notifiable_id'])
+        t.index(['notifiable_type', 'notifiable_id'], 'notification_push_subscriptions_subject_index')
 ${footer(PUSH_TABLE)}`,
   }
 }

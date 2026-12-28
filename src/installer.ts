@@ -22,7 +22,7 @@ const PROVIDER = {
   specifier: '@strutvane/notification-channels/provider',
   name: 'NotificationChannelsServiceProvider',
 }
-const CONFIG = { specifier: './notification-channels.ts', name: 'notification-channels' }
+const CONFIG = { specifier: './notification-channels.ts', name: 'notificationChannels' }
 
 /**
  * The installer.
