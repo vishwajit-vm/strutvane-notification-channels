@@ -9,10 +9,12 @@ Branch: `feat/notification-channels-0.1` (from `origin/main`, which held only RE
 - Fixes the tests found: config key `notificationChannels` (the installer patcher needs an identifier), named composite indexes (default names too long), API write limit 30/min.
 - README rewritten.
 - Security review done (no critical or high). Hardening from it, each with regression tests: preference rules apply only to listed types; a governed type sent outside a tenant is skipped (`no_tenant`); boot refuses tenancy over tables without the tenant column (installer warns when it can't read `enabled`); SMS per-number limit counted across tenants under an HMAC keyed from the app key, plus `sms.allowedCountries`; strict `http.allow` (CIDR /8 and /32 floors, no metadata/link-local overlap, exact hosts) and never applied to push or Twilio; Slack `verbatim: true` and length after escaping; invisible characters refused in one-line text; `POST /push-subscriptions/forget`; `NcFetcherToken` refused outside local/testing; one deadline per send across retries; `--to-env` on the test command.
-- Tests after hardening: 169 in 8 files, coverage 96.62 / 91.03 / 98.42 / 98.06 *(agent-reported, one local run)*.
+- Tests after hardening: 169 in 8 files, coverage 96.62 / 91.03 / 98.42 / 98.06; gate 3x green on acf0670 *(agent-reported)*.
+- CI found an intermittent boot failure (Windows, Node 26): `generateVapidKeys()` returned a 31-byte private key about 1 time in 256 (Node's ECDH drops leading zero bytes). Fixed in a041850 (padded to 32 bytes, regression test); gate 3x green there: 170 tests, coverage 96.63 / 91.03 / 98.42 / 98.06 *(agent-reported)*.
+- PR #1 open, held until RFC-0038 (hub#95) is accepted.
 
 ## Next
-- Gate 3x under the lock, then the PR (held until RFC-0038 is accepted).
+- Wait for RFC-0038 acceptance; then the coordinator re-runs the gate and merges.
 - RFC-0038 §16 lists the hardening above (hub branch `rfc/notification-channels`).
 
 ## Framework gaps (RFC-0038 §11)
