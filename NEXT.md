@@ -4,11 +4,14 @@ Branch: `feat/notification-channels-0.1` (from `origin/main`, which held only RE
 
 ## Done
 - Scaffold: synced files copied verbatim from strutvane-tooling `origin/main` `canonical/` (library profile), package.json, changeset, CLAUDE.md, RELEASE-READINESS.md.
-- Source (lint + typecheck clean, no tests yet): errors/catalog, settings, host allow-list, transport over `safeFetch` (no redirects, retries), rate limiter, route lookup, message builders (Slack, Teams, SMS, web push), SMS providers (log, Twilio), web push crypto on `node:crypto` (RFC 8291 Appendix A vector reproduced by hand), preference store/gate/quiet hours/deferral, HTTP API, screen, commands, provider, installer, `respectsPreferences()`.
+- Source: errors/catalog, settings, host allow-list, transport over `safeFetch` (no redirects, retries), rate limiter, route lookup, message builders (Slack, Teams, SMS, web push), SMS providers (log, Twilio), web push crypto on `node:crypto`, preference store/gate/quiet hours/deferral, HTTP API, screen, commands, provider, installer, `respectsPreferences()`.
+- Tests (8acca31): 147 tests in 8 files, coverage 96.65 / 90.97 / 98.31 / 98 (statements / branches / functions / lines) *(agent-reported, one local run)*. Store on SQLite + PGlite with a non-owner role (RLS); API attack tests; channels end to end through the manager and the real `safeFetch` against a local receiver; RFC 8291 vector; VAPID verify; independent push decryption; installer through the real kit; type-level tests; fast-check properties.
+- Fixes the tests found: config key `notificationChannels` (the installer patcher needs an identifier), named composite indexes (default names too long), API write limit 30/min.
+- README rewritten.
 
 ## Next
-- Tests: unit per module, SQLite + PGlite store tests (RLS runtime role), API attack tests, SSRF through the real `safeFetch` with an injected resolver, RFC 8291 vector, VAPID verify, installer, type-level tests, fuzzing.
-- README, then the gate 3x, the security review, the PR.
+- Gate 3x under the lock, the security review (fix with regression tests, gate 3x again), the PR (held until RFC-0038 is accepted).
+- RFC-0038 corrections on the hub branch: 3,993-byte push plaintext (not 4,078), config key, write limit 30/min, web push opt-in, offset cursor, registration checks only the host list (SSRF/DNS at send).
 
 ## Framework gaps (RFC-0038 §11)
 1. No pre-delivery hook for every channel: built-in channels honour preferences only through `respectsPreferences()` in `shouldSend()`.
