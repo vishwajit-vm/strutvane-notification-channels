@@ -1,0 +1,22 @@
+# CLAUDE.md: Strutvane Notification channels (`@strutvane/notification-channels`)
+
+Project memory for Claude Code in this repository. Keep it short, accurate and current.
+
+## Ecosystem memory (shared by every Strutvane repo)
+
+@.claude/ECOSYSTEM.md
+
+## What this repo is
+
+Slack, Microsoft Teams, SMS and web push channels for the framework's notifications, plus a per-user preference centre (opt-in/out per notification type and channel, quiet hours). An **add-on**: depends only on `@strutvane/framework` (peer + dev, `^0.5.0`; dev pinned to 0.5.8) through its public subpaths, never on another add-on. Design: hub RFC-0038 (`docs/rfcs/0038-notification-channels.md`, draft hub#95).
+
+## Status
+
+- 0.1 in development on `feat/notification-channels-0.1` (version `0.0.0` + a minor changeset → `0.1.0`). Not on npm. See `NEXT.md` and `RELEASE-READINESS.md`.
+- Not yet a target in strutvane-tooling's `manifest.json`: the synced files were copied verbatim from tooling `origin/main` `canonical/` (library profile).
+
+## Boundaries (non-negotiable)
+
+- Connections used: container tokens (`NotificationChannelRegistryToken`, `NotificationQueueToken`, `NotificationManagerToken`, `RateLimitStoreToken`, `ScreenRegistryToken`, `LoggerToken`, `ClockToken`, `PermissionProviderToken`; its own tokens), HTTP routes (`app.addRoutes`), console commands, the installer, the manifest (screen).
+- Every outgoing request goes through the framework's `safeFetch` (`maxRedirects: 0`) after the channel's host allow-list.
+- Never log message bodies, webhook URLs (host at most), phone numbers in full or push endpoints.
