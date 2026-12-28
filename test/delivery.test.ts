@@ -17,7 +17,7 @@ import {
   subscriptionKeys,
   vapidAuthorization,
 } from '../src/push/crypto.ts'
-import { checkVapidKeys, generateVapidKeys } from '../src/push/keys.ts'
+import { checkVapidKeys, fromBase64Url, generateVapidKeys } from '../src/push/keys.ts'
 import { LogSmsProvider, OUTBOX_SIZE } from '../src/sms/log-provider.ts'
 import { TwilioSmsProvider } from '../src/sms/twilio-provider.ts'
 import { MemoryLogger } from './helpers/app.ts'
@@ -237,6 +237,17 @@ describe('web push crypto', () => {
     const b = encryptPayload(Buffer.from('x'), keys)
     expect(a.equals(b)).toBe(false)
     expect(encryptPayload(Buffer.alloc(MAX_PLAINTEXT), keys).length).toBeLessThanOrEqual(4096 + 86)
+  })
+
+  it('always generates a 32-byte private key, even when the scalar starts with zero bytes', () => {
+    // Node's ECDH drops leading zero bytes; about 1 key in 256 used to come out at 31 bytes and be
+    // refused by checkVapidKeys. 2,000 keys miss that case with a chance of about 1 in 2,500.
+    for (let i = 0; i < 2000; i++) {
+      const keys = generateVapidKeys()
+      expect(fromBase64Url(keys.privateKey)?.length).toBe(32)
+      if (fromBase64Url(keys.privateKey)?.[0] === 0)
+        expect(() => checkVapidKeys({ ...keys, subject: 'mailto:ops@example.com' })).not.toThrow()
+    }
   })
 
   it('signs a VAPID token for the push service origin, valid for 12 hours', () => {

@@ -139,8 +139,10 @@ export function checkVapidKeys(input: {
 export function generateVapidKeys(): { readonly publicKey: string; readonly privateKey: string } {
   const ecdh = createECDH('prime256v1')
   ecdh.generateKeys()
-  return {
-    publicKey: toBase64Url(ecdh.getPublicKey()),
-    privateKey: toBase64Url(ecdh.getPrivateKey()),
-  }
+  // getPrivateKey() drops leading zero bytes (about 1 key in 256 comes out shorter), but VAPID
+  // and JWK need the scalar as exactly 32 bytes: pad it back on the left.
+  const scalar = Buffer.alloc(32)
+  const raw = ecdh.getPrivateKey()
+  raw.copy(scalar, 32 - raw.length)
+  return { publicKey: toBase64Url(ecdh.getPublicKey()), privateKey: toBase64Url(scalar) }
 }
