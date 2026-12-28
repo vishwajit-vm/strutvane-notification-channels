@@ -8,7 +8,7 @@
  */
 import type { ValidationIssue } from '@strutvane/framework/contracts'
 import { invalid, issue, NcError } from '../errors.ts'
-import { checkOutboundUrl } from '../hosts.ts'
+import { checkOutboundUrl, MAX_URL_LENGTH } from '../hosts.ts'
 import { ANY, CHANNEL_NAME, NOTIFICATION_TYPE } from '../names.ts'
 import { isTimeZone, type QuietHours, TIME } from '../preferences/quiet-hours.ts'
 import type { PreferenceChoice } from '../preferences/resolve.ts'
@@ -325,6 +325,30 @@ export function checkSubscriptionBody(
   )
     throw invalid(issues)
   return { endpoint: checkedEndpoint, p256dh, auth }
+}
+
+/**
+ * The body of `POST /push-subscriptions/forget`: `{ endpoint }`, the browser's own endpoint,
+ * normalised the way a saved one is (so its hash matches). The host list is not checked: a
+ * browser must be able to drop a subscription to a push service the app no longer allows.
+ *
+ * @throws NcError `nc_validation_failed`
+ * @example
+ * checkForgetBody({ endpoint: subscription.endpoint }) // 'https://fcm.googleapis.com/…'
+ */
+export function checkForgetBody(body: unknown): string {
+  const issues: ValidationIssue[] = []
+  if (!isPlain(body)) throw invalid([issue([], 'invalid_type', {}, 'body')])
+  unknownKeys(body, ['endpoint'], [], issues)
+  const endpoint = body['endpoint']
+  if (typeof endpoint !== 'string')
+    issues.push(
+      issue(['endpoint'], endpoint === undefined ? 'required' : 'invalid_type', {}, 'endpoint'),
+    )
+  else if (endpoint.length > MAX_URL_LENGTH || !URL.canParse(endpoint))
+    issues.push(issue(['endpoint'], 'invalid_endpoint', {}, 'endpoint'))
+  if (issues.length > 0 || typeof endpoint !== 'string') throw invalid(issues)
+  return new URL(endpoint).href
 }
 
 /**

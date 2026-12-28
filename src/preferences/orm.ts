@@ -80,6 +80,20 @@ export function tableExists(table: string): boolean {
 }
 
 /**
+ * Does the table have `column` in the app's schema snapshot? `false` for an unknown table.
+ *
+ * @example
+ * hasColumn('notification_preferences', 'tenant_id') // true once migrated with tenancy on
+ */
+export function hasColumn(table: string, column: string): boolean {
+  try {
+    return rowModel(table).info().columns.has(column)
+  } catch {
+    return false
+  }
+}
+
+/**
  * A boolean column as stored by any engine (`true`, `1`, `'1'`, `'t'`).
  *
  * @example

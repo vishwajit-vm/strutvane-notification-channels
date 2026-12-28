@@ -5,12 +5,15 @@
  * **Escaping.** Every text you pass is plain text. `&`, `<` and `>` are escaped as Slack asks
  * ("Escaping text", docs.slack.dev, read 2026-12-28), so a value such as a customer's name can't
  * become a link (`<https://evil|Click>`) or a mention that pings a whole channel (`<!channel>`).
- * Slack's `*bold*` and `_italic_` marks still work in section text: they can't link or mention.
+ * Every mrkdwn object also sets `verbatim: true`, so Slack doesn't turn bare URLs, channel names or
+ * `@here` in the text into links or mentions on its own (Slack's text-object docs: with
+ * `verbatim: false` "certain mentions will be automatically parsed"; exactly which ones is
+ * *(unverified)*). Slack's `*bold*` and `_italic_` marks still work: they can't link or mention.
  *
  * **Limits** (Slack's, unverified where noted; we refuse rather than let Slack drop the message):
  * header 150 characters, section text 3,000, at most 10 fields of 2,000 each, a button label 75,
  * a button URL 3,000 (https), context 2,000, at most 50 blocks *(unverified)*, the fallback text
- * 3,000. Lengths count code points.
+ * 3,000. Lengths count code points of the escaped text (what Slack receives), so `&` counts as 5.
  *
  * @module
  */
@@ -136,9 +139,13 @@ export class SlackMessage {
         problems.push(`${what} must be non-empty text.`)
         return ''
       }
-      if (codePoints(value) > max) problems.push(`${what} may have at most ${max} characters.`)
+      const escaped = escapeSlack(value)
+      if (codePoints(escaped) > max)
+        problems.push(
+          `${what} may have at most ${max} characters (& < > count as 4 to 5 once escaped).`,
+        )
       if (hasControl(value, multiline)) problems.push(`${what} contains control characters.`)
-      return escapeSlack(value)
+      return escaped
     }
     const text = check(this.#text, 'The text', SLACK_LIMITS.text)
     const blocks: Readonly<Record<string, unknown>>[] = []
@@ -158,7 +165,11 @@ export class SlackMessage {
         case 'section':
           blocks.push({
             type: 'section',
-            text: { type: 'mrkdwn', text: check(block.text, 'A section', SLACK_LIMITS.section) },
+            text: {
+              type: 'mrkdwn',
+              text: check(block.text, 'A section', SLACK_LIMITS.section),
+              verbatim: true,
+            },
           })
           break
         case 'fields':
@@ -169,6 +180,7 @@ export class SlackMessage {
             fields: block.fields.slice(0, SLACK_LIMITS.fields).map((field) => ({
               type: 'mrkdwn',
               text: check(field, 'A field', SLACK_LIMITS.field),
+              verbatim: true,
             })),
           })
           break
@@ -179,7 +191,11 @@ export class SlackMessage {
           blocks.push({
             type: 'context',
             elements: [
-              { type: 'mrkdwn', text: check(block.text, 'A context line', SLACK_LIMITS.context) },
+              {
+                type: 'mrkdwn',
+                text: check(block.text, 'A context line', SLACK_LIMITS.context),
+                verbatim: true,
+              },
             ],
           })
           break

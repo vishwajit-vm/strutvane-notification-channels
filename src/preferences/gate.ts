@@ -4,9 +4,12 @@
  *
  * - Only keyed notifiables have preferences; a notification routed by hand (`Notification.route`)
  *   goes where it was told.
+ * - Only types listed in `preferences.types` are governed: an unlisted or locked type is always
+ *   sent and never deferred (a sign-in code must not wait for the morning).
  * - The lookup runs in the delivery's tenant, so a queued job reads the preferences of the team it
- *   was sent in. With tenancy on and no tenant at all (a platform-wide send), there can be no
- *   per-team preference: the type's default applies.
+ *   was sent in. With tenancy on and no tenant at all (a platform-wide send), the user's choices
+ *   can't be read, so a governed type is skipped (`no_tenant`) rather than sent against an opt-out.
+ *   Send inside the tenant (`runWithTenant`) to deliver it.
  * - A missing table (not migrated) or a database failure is not "allowed": it throws a retryable
  *   `nc_unavailable`, so a queued delivery waits for the database instead of ignoring an opt-out.
  *
@@ -30,6 +33,7 @@ import type { PreferenceStore } from './store.ts'
 export type GateDecision =
   | { readonly send: true }
   | { readonly send: false; readonly reason: 'preference_off' }
+  | { readonly send: false; readonly reason: 'no_tenant' }
   | { readonly send: false; readonly reason: 'quiet_hours'; readonly until: number }
 
 /**
@@ -74,12 +78,12 @@ export class PreferenceGate {
     if (subject === undefined) return { send: true }
     const prefs = this.#settings.preferences
     const settings = prefs.types[question.type]
+    if (settings === undefined || settings.locked) return { send: true }
     const read = async (): Promise<GateDecision> => {
       const choices = await this.#store.choicesFor(subject, question.type)
       if (!allows(choices, question.type, question.channel, settings))
         return { send: false, reason: 'preference_off' }
-      if (settings?.locked === true || prefs.urgentTypes.includes(question.type))
-        return { send: true }
+      if (prefs.urgentTypes.includes(question.type)) return { send: true }
       const window = await this.#store.quietHours(subject)
       if (window === undefined) return { send: true }
       const until = quietUntil(window, this.#clock().now())
@@ -90,10 +94,7 @@ export class PreferenceGate {
         ? await read()
         : await runWithTenant(question.tenantId, read)
     } catch (error) {
-      if (isTenantRequired(error))
-        return allows([], question.type, question.channel, settings)
-          ? { send: true }
-          : { send: false, reason: 'preference_off' }
+      if (isTenantRequired(error)) return { send: false, reason: 'no_tenant' }
       throw new ChannelDeliveryError('nc_unavailable', question.channel, {
         retryable: true,
         reason: 'preferences_unreadable',

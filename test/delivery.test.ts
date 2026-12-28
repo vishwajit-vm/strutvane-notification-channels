@@ -39,31 +39,49 @@ function response(status: number, body = '', headers: Record<string, string> = {
   }
 }
 
-function transport(answers: (() => unknown)[], attempts = 3) {
+interface SeenOptions {
+  readonly allow?: readonly string[]
+  readonly timeoutMs?: number
+}
+
+function transport(
+  answers: (() => unknown)[],
+  attempts = 3,
+  extra: { readonly allow?: readonly string[]; readonly timeoutMs?: number } = {},
+) {
   const logger = new MemoryLogger()
   const waits: number[] = []
+  const seen: SeenOptions[] = []
   let calls = 0
-  const fetcher = (async () => {
+  let clock = 0
+  const fetcher = (async (_url: URL, options: SeenOptions) => {
+    seen.push(options)
     const answer = answers[Math.min(calls++, answers.length - 1)]
     return answer?.()
   }) as unknown as Fetch
   const sut = new Transport({
     logger,
-    timeoutMs: 1000,
+    timeoutMs: extra.timeoutMs ?? 1000,
     attempts,
-    allow: [],
+    allow: extra.allow ?? [],
     fetcher,
     resolver: async () => ['93.184.216.34'],
-    sleep: async (ms) => void waits.push(ms),
+    // Waiting moves the fake clock, so the overall deadline can be tested without real time.
+    sleep: async (ms) => {
+      waits.push(ms)
+      clock += ms
+    },
+    now: () => clock,
   })
-  const post = () =>
+  const post = (isPublic?: boolean) =>
     sut.post({
       channel: 'slack',
       url: new URL('https://hooks.slack.com/services/secret'),
       headers: {},
       body: '{}',
+      ...(isPublic === undefined ? {} : { public: isPublic }),
     })
-  return { post, waits, logger, calls: () => calls }
+  return { post, waits, logger, seen, calls: () => calls }
 }
 
 describe('Transport', () => {
@@ -102,6 +120,38 @@ describe('Transport', () => {
     expect(later.calls()).toBe(1)
     expect(later.logger.dump()).toContain('"retryAfter":3600')
     expect(later.logger.dump()).not.toContain('secret')
+  })
+
+  it('keeps every attempt and wait inside one deadline (timeout + 10 s)', async () => {
+    // Retry-After 8 s twice would be 16 s of waiting; the budget is 1 s + 10 s.
+    const t = transport(
+      [
+        () => response(429, '', { 'retry-after': '8' }),
+        () => response(429, '', { 'retry-after': '8' }),
+        () => response(200),
+      ],
+      5,
+    )
+    await expect(t.post()).rejects.toMatchObject({ code: 'nc_rate_limited', retryable: true })
+    expect(t.waits).toEqual([8000])
+    expect(t.calls()).toBe(2)
+    // The second attempt only gets what is left of the deadline.
+    expect(t.seen.map((o) => o.timeoutMs)).toEqual([1000, 1000])
+    // 5 s timeout, 15 s budget: after a 12 s Retry-After only 3 s remain for the next attempt.
+    const tight = transport(
+      [() => response(429, '', { 'retry-after': '12' }), () => response(200)],
+      3,
+      { timeoutMs: 5000 },
+    )
+    expect((await tight.post()).status).toBe(200)
+    expect(tight.seen.map((o) => o.timeoutMs)).toEqual([5000, 3000])
+  })
+
+  it('applies http.allow to webhooks only, never to always-public providers', async () => {
+    const t = transport([() => response(200)], 1, { allow: ['10.0.0.0/8'] })
+    await t.post()
+    await t.post(true)
+    expect(t.seen.map((o) => o.allow)).toEqual([['10.0.0.0/8'], []])
   })
 
   it('refuses redirects and never retries a permanent failure', async () => {
@@ -303,8 +353,10 @@ describe('preference precedence', () => {
     ]
     expect(allows(choices, 'invoice-paid', 'slack', type())).toBe(true)
     expect(allows(choices, 'invoice-paid', 'sms', type())).toBe(false)
+    // A type the app did not list is not governed: wildcards don't reach it.
     expect(allows(choices, 'other', 'sms', undefined)).toBe(true)
-    expect(allows(choices, 'other', 'teams', undefined)).toBe(false)
+    expect(allows(choices, 'other', 'teams', undefined)).toBe(true)
+    expect(allows(choices, 'invoice-paid', 'teams', type())).toBe(false)
     expect(allows([], 'invoice-paid', 'sms', type({ default: false }))).toBe(false)
     expect(allows([], 'unknown', 'sms', undefined)).toBe(true)
   })

@@ -154,6 +154,7 @@ export function webPushSpec(deps: ChannelDeps): ChannelSpec<readonly PushRoute[]
           if (keysOf === undefined) throw invalidRoute('invalid_keys')
           const response = await deps.transport.post({
             channel: 'web-push',
+            public: true,
             url: route.endpoint,
             headers: {
               authorization: vapidAuthorization(route.endpoint.origin, keys, deps.now()),

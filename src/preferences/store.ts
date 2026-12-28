@@ -386,6 +386,21 @@ export class PreferenceStore {
   }
 
   /**
+   * Drop this browser's subscription, whoever saved it (in the current tenant). For sign-out:
+   * presenting the endpoint proves holding the browser, the same rule that lets {@link subscribe}
+   * move it to a new user. `false` when there was none.
+   *
+   * @example
+   * await store.forgetEndpoint(subscription.endpoint)
+   */
+  async forgetEndpoint(endpoint: string): Promise<boolean> {
+    const row = await this.#push().query().where('endpoint_hash', endpointHash(endpoint)).first()
+    if (row === undefined) return false
+    await row.delete()
+    return true
+  }
+
+  /**
    * Drop a subscription the push service says is gone (404/410).
    *
    * @example

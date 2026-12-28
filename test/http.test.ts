@@ -47,6 +47,7 @@ describe('preferences API', () => {
       ['GET', '/push-subscriptions'],
       ['POST', '/push-subscriptions'],
       ['DELETE', '/push-subscriptions/1'],
+      ['POST', '/push-subscriptions/forget'],
       ['GET', '/web-push/key'],
     ] as const) {
       const { status, body } = await t.json(method, `${BASE}${path}`)
@@ -266,6 +267,7 @@ describe('push subscriptions API', () => {
       ['GET', '/push-subscriptions'],
       ['POST', '/push-subscriptions'],
       ['DELETE', '/push-subscriptions/1'],
+      ['POST', '/push-subscriptions/forget'],
       ['GET', '/web-push/key'],
     ] as const) {
       const { status } = await t.json(method, `${BASE}${path}`, {
@@ -311,6 +313,33 @@ describe('push subscriptions API', () => {
     expect(
       (await t.call('DELETE', `${BASE}/push-subscriptions/${id}`, { actor: alice })).status,
     ).toBe(204)
+  })
+
+  it('forgets this browser on sign-out, whoever saved it, and says nothing about others', async () => {
+    const t = await ncApp({ settings: pushSettings() })
+    const alice = actor('1')
+    const bob = actor('2')
+    await t.json('POST', `${BASE}/push-subscriptions`, { actor: alice, body: subscription(1) })
+    await t.json('POST', `${BASE}/push-subscriptions`, { actor: alice, body: subscription(2) })
+    const endpoint = subscription(1).endpoint
+    // Bob signs in on Alice's old browser, then signs out: the browser is dropped for Alice too.
+    const forgot = await t.call('POST', `${BASE}/push-subscriptions/forget`, {
+      actor: bob,
+      body: { endpoint },
+    })
+    expect(forgot.status).toBe(204)
+    const left = (await t.json('GET', `${BASE}/push-subscriptions`, { actor: alice })).body['data']
+    expect(left).toHaveLength(1)
+    // An endpoint nobody saved answers the same, so it can't be used to probe.
+    const unknown = await t.call('POST', `${BASE}/push-subscriptions/forget`, {
+      actor: bob,
+      body: { endpoint: 'https://fcm.googleapis.com/fcm/send/nobody' },
+    })
+    expect(unknown.status).toBe(204)
+    for (const body of [{}, { endpoint: 1 }, { endpoint: 'not a url' }, { endpoint, extra: 1 }]) {
+      const res = await t.json('POST', `${BASE}/push-subscriptions/forget`, { actor: bob, body })
+      expect(res.status, JSON.stringify(body)).toBe(422)
+    }
   })
 
   it('refuses endpoints outside the push-service allow-list and keys off the curve', async () => {

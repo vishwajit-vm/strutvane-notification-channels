@@ -29,6 +29,7 @@ import { errorCode, isNcError, isTenantRequired, NcError } from '../errors.ts'
 import type { PreferenceStore, Subject } from '../preferences/store.ts'
 import type { NcSettings } from '../settings.ts'
 import {
+  checkForgetBody,
   checkPreferencesBody,
   checkQuietHoursBody,
   checkSubscriptionBody,
@@ -78,6 +79,8 @@ export interface NcHandlers {
   subscriptions(ctx: HttpContext): Promise<Response>
   subscribe(ctx: HttpContext): Promise<Response>
   unsubscribe(ctx: HttpContext): Promise<Response>
+  /** `POST /push-subscriptions/forget` `{ endpoint }`: drop this browser (call it on sign-out). */
+  forgetBrowser(ctx: HttpContext): Promise<Response>
   vapidKey(ctx: HttpContext): Promise<Response>
 }
 
@@ -249,6 +252,18 @@ export function createHandlers(options: HandlerOptions): NcHandlers {
           const id = subscriptionId(ctx.param('id'))
           if (id === undefined || !(await store.unsubscribe(subject, id)))
             return problem('nc_not_found')
+          return json(204, null)
+        },
+        true,
+      ),
+    forgetBrowser: (ctx) =>
+      serve(
+        ctx,
+        async () => {
+          needPush()
+          parseNoQuery(ctx.query)
+          // 204 whether or not a row existed: the answer says nothing about other users.
+          await store.forgetEndpoint(checkForgetBody(await ctx.body()))
           return json(204, null)
         },
         true,

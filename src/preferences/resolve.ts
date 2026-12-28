@@ -2,12 +2,13 @@
  * Does a user want this notification on this channel? A pure function over the user's preference
  * rows and the type's settings, so the precedence is tested on its own (RFC-0038 §5.2):
  *
- * 1. a **locked** type is always delivered (security alerts, receipts);
+ * 1. a type the app didn't list in `preferences.types`, or a **locked** one, is always delivered:
+ *    the centre governs only what the app offered, so a `(*, *)` row (a stolen session's one-line
+ *    opt-out) can't silence sign-in alerts or codes the app never listed;
  * 2. a channel the type doesn't offer for switching is delivered as `via()` says;
  * 3. the most specific row wins: `(type, channel)`, then `(type, *)`, then `(*, channel)`, then
  *    `(*, *)`;
- * 4. no row: the type's `default` (on unless configured off);
- * 5. a type the app didn't list: delivered.
+ * 4. no row: the type's `default` (on unless configured off).
  *
  * @module
  */
@@ -44,7 +45,8 @@ export function switchable(settings: TypeSettings | undefined, channel: string):
  * Decide one delivery.
  *
  * @example
- * allows([{ type: '*', channel: 'sms', enabled: false }], 'invoice-paid', 'sms', undefined) // false
+ * allows([{ type: '*', channel: 'sms', enabled: false }], 'invoice-paid', 'sms', paidSettings) // false
+ * allows([{ type: '*', channel: 'sms', enabled: false }], 'sign-in-code', 'sms', undefined) // true
  */
 export function allows(
   choices: readonly PreferenceChoice[],
@@ -52,7 +54,7 @@ export function allows(
   channel: string,
   settings: TypeSettings | undefined,
 ): boolean {
-  if (settings?.locked === true) return true
+  if (settings === undefined || settings.locked) return true
   if (!switchable(settings, channel)) return true
   for (const [wantType, wantChannel] of [
     [type, channel],

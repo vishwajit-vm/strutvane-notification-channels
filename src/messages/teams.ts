@@ -9,6 +9,8 @@
  * customer's name could become a link (`[Click](https://evil)`). Every text you pass is plain
  * text: the Markdown characters are backslash-escaped (CommonMark escapes; that Teams honours
  * every one of them is *(unverified)*, so links are also broken by escaping `[`, `]`, `(` and `)`).
+ * Whether Teams turns a bare URL in a text block into a link on its own is *(unverified)*; treat
+ * text from your users as something a reader may click.
  *
  * **Limits:** the whole body at most 28,000 bytes (Microsoft's 28 KB message limit), a title 200
  * characters, text 4,000, at most 20 facts (title 100, value 1,000), at most 5 actions (label 60,

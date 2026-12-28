@@ -57,6 +57,7 @@ export class TwilioSmsProvider implements SmsProvider {
     )
     const response = await this.#transport.post({
       channel: 'sms',
+      public: true,
       url,
       headers: {
         authorization: `Basic ${Buffer.from(`${user}:${password ?? ''}`).toString('base64')}`,

@@ -9,8 +9,10 @@
 /**
  * Is the code point a control character: C0 (except line feed and tab when `multiline`), DEL, C1,
  * the Unicode line and paragraph separators, or a bidi override that reorders what a reader sees
- * (Trojan Source)? Checked by number rather than a regex of control characters, so the rule reads
- * as what it is.
+ * (Trojan Source)? In single-line text (titles, labels, headers) also the invisible characters that
+ * make lookalike text: zero-width space and non-joiner, the direction marks and the BOM. The
+ * zero-width joiner stays allowed, because emoji sequences use it. Checked by number rather than
+ * a regex of control characters, so the rule reads as what it is.
  */
 function isControl(cp: number, multiline: boolean): boolean {
   if (multiline && (cp === 0x0a || cp === 0x09)) return false
@@ -20,7 +22,20 @@ function isControl(cp: number, multiline: boolean): boolean {
     cp === 0x2028 ||
     cp === 0x2029 ||
     (cp >= 0x202a && cp <= 0x202e) ||
-    (cp >= 0x2066 && cp <= 0x2069)
+    (cp >= 0x2066 && cp <= 0x2069) ||
+    (!multiline && isInvisible(cp))
+  )
+}
+
+/** Zero-width space and non-joiner, LRM, RLM, the Arabic letter mark and the BOM. */
+function isInvisible(cp: number): boolean {
+  return (
+    cp === 0x200b ||
+    cp === 0x200c ||
+    cp === 0x200e ||
+    cp === 0x200f ||
+    cp === 0x061c ||
+    cp === 0xfeff
   )
 }
 

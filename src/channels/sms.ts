@@ -1,13 +1,13 @@
 /**
  * The SMS channel: the notifiable's number (`routeNotificationForSms()`, E.164), the text from
  * `toSms()`, sent by the configured {@link SmsProvider}. Besides the channel limit, each number has
- * its own (`sms.perRecipient`, 5 an hour), counted under a hash of the number.
+ * its own (`sms.perRecipient`, 5 an hour) across every tenant, counted under a keyed hash of the
+ * number; `sms.allowedCountries` limits the calling codes texts may go to (a toll-fraud backstop).
  *
  * @module
  */
 import { ChannelDeliveryError } from '../errors.ts'
 import { asSmsMessage, type SmsMessage } from '../messages/sms.ts'
-import { keyHash } from '../rate-limit.ts'
 import { phoneRoute } from '../routes.ts'
 import { type ChannelDeps, type ChannelSpec, invalidMessage } from './pipeline.ts'
 
@@ -34,6 +34,12 @@ export function smsSpec(deps: ChannelDeps): ChannelSpec<string, CheckedSms> {
           retryable: false,
           reason: 'not_e164',
         })
+      const countries = deps.settings.sms.allowedCountries
+      if (countries.length > 0 && !countries.some((prefix) => phone.startsWith(prefix)))
+        throw new ChannelDeliveryError('nc_invalid_route', 'sms', {
+          retryable: false,
+          reason: 'country_not_allowed',
+        })
       return phone
     },
     message(raw) {
@@ -45,7 +51,7 @@ export function smsSpec(deps: ChannelDeps): ChannelSpec<string, CheckedSms> {
       return { content: checked.content, from: checked.from }
     },
     async deliver(to, message, delivery) {
-      await deps.limiter.hit('sms', delivery.tenantId, deps.settings.sms.perRecipient, keyHash(to))
+      await deps.limiter.hitRecipient('sms', to, deps.settings.sms.perRecipient)
       await deps
         .sms()
         .send(

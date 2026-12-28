@@ -71,7 +71,9 @@ preferences: {
 }
 ```
 
-This package's channels check the user's choices and quiet hours before they read the route. During quiet hours a delivery is moved to the end of the window on the queue (`quietHours: 'defer'`), or skipped (`'skip'`); `urgentTypes` ignore quiet hours. For the framework's own channels, call `respectsPreferences()` from your notification's `shouldSend()`:
+Only the types you list are governed: a type that isn't listed (a sign-in code, say) is always sent, and neither `(*, *)` off nor quiet hours touch it. `preferences.notifiable` (`users`) names the notifiable type whose choices apply; other notifiables, and on-demand routes, are never filtered.
+
+This package's channels check the user's choices and quiet hours before they read the route. With tenancy on, choices belong to a team: a governed type sent outside any team is skipped (`no_tenant`, logged as a warning) rather than sent against choices that can't be read. During quiet hours a delivery is moved to the end of the window on the queue (`quietHours: 'defer'`), or skipped (`'skip'`); `urgentTypes` ignore quiet hours. For the framework's own channels, call `respectsPreferences()` from your notification's `shouldSend()`:
 
 ```ts
 shouldSend(notifiable, channel) { return respectsPreferences(notifiable, channel, this) }
@@ -86,6 +88,7 @@ The JSON API (signed-in users, their own data only) is under `/api/_notification
 | GET / PUT / DELETE | `/quiet-hours` | `{ start: '22:00', end: '07:00', timezone: 'Europe/Berlin' }` |
 | GET / POST | `/push-subscriptions` | your browsers (host only); save `subscription.toJSON()` |
 | DELETE | `/push-subscriptions/{id}` | remove one of yours (anyone else's is a 404) |
+| POST | `/push-subscriptions/forget` | `{ endpoint }`: drop this browser whoever saved it; call it on sign-out (always 204) |
 | GET | `/web-push/key` | the VAPID public key for `pushManager.subscribe()` |
 
 The ui shows a read-only "Notification preferences" screen to users with the `notification-channels.preferences` permission.
@@ -95,17 +98,21 @@ The ui shows a read-only "Notification preferences" screen to users with the `no
 ```bash
 node strut notification-channels:test slack --to=https://hooks.slack.com/services/T000/B000/XXXX
 node strut notification-channels:test sms --to=+15551234567 --message="Hello"
+node strut notification-channels:test slack --to-env=SLACK_TEST_WEBHOOK   # keeps the URL out of shell history
 node strut notification-channels:vapid    # prints a VAPID key pair for .env
 ```
 
 ## Security
 
-- Every request goes through the framework's `safeFetch`: private and link-local addresses are refused after DNS, redirects are never followed, responses are capped at 64 KiB. Routes must be https to a host in the channel's allow-list (`http.allow` lets you reach an internal range on purpose).
+- Every request goes through the framework's `safeFetch`: private and link-local addresses are refused after DNS, redirects are never followed, responses are capped at 64 KiB. Routes must be https to a host in the channel's allow-list. `http.allow` lets a webhook reach an internal range on purpose; it takes CIDR ranges no wider than /8 (IPv6 /32) or exact host names, never one that touches the metadata or link-local ranges, and it never applies to push services or Twilio. Every send has one deadline (`http.timeoutMs` + 10 s) across its retries.
 - Secrets come from `.env` only; `.env.example` holds names, never values.
 - Logs never hold message text, webhook paths, push endpoints or full phone numbers (`+15*****4567`).
 - A push subscription belongs to the user who saved it; the same browser saved by another user moves to that user.
-- Rate limits per channel and tenant, and per phone number for SMS; the API allows 30 writes a minute per user.
-- With tenancy on, every table is per tenant (row-level security on PostgreSQL).
+- Rate limits per channel and tenant, and per phone number for SMS across every tenant (counted under a keyed hash). `sms.allowedCountries` (`['+1', '+44']`) limits where texts may go. The API allows 30 writes a minute per user. Bind `RateLimitStoreToken` to a shared cache (Redis) when you run more than one process, or each counts alone.
+- The log SMS driver keeps the last 50 texts in memory (the outbox) for tests; it is refused in production unless `sms.allowLogInProduction` is set.
+- `NcFetcherToken` (a test double for outgoing requests) is honoured only in `local` and `testing`; the app refuses to boot with it bound elsewhere.
+- With tenancy on, every table is per tenant (row-level security on PostgreSQL), and the app refuses to boot if the tables were installed without the tenant column.
+- Slack text is escaped and sent with `verbatim: true`; Teams text is Markdown-escaped. Treat text from your users as something a reader may click in either.
 
 ## Development
 

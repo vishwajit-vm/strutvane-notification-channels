@@ -134,6 +134,11 @@ export function packageChannel<TRoute, TMessage>(
             log(delivery, 'info', 'skipped', { reason: 'preference_off' })
             return { status: 'skipped', reason: 'preference_off' }
           }
+          if (decision.reason === 'no_tenant') {
+            // A warning: an app sending outside its tenants needs to know why nothing arrived.
+            log(delivery, 'warn', 'skipped', { reason: 'no_tenant' })
+            return { status: 'skipped', reason: 'no_tenant' }
+          }
           const deferred =
             deps.settings.preferences.quietHours === 'defer' &&
             (await deps.deferral.defer(notification, delivery, spec.name, decision.until))

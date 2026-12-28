@@ -166,6 +166,10 @@
           "path": "/api/_notification-channels/push-subscriptions"
         },
         {
+          "method": "POST",
+          "path": "/api/_notification-channels/push-subscriptions/forget"
+        },
+        {
           "method": "DELETE",
           "path": "/api/_notification-channels/push-subscriptions/{id}"
         },

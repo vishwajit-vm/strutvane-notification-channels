@@ -16,6 +16,7 @@
  * @module
  */
 
+import { createHmac, randomBytes } from 'node:crypto'
 import type { ChannelFactoryContext } from '@strutvane/framework'
 import {
   type Application,
@@ -44,13 +45,14 @@ import { webPushSpec } from './channels/web-push.ts'
 import { slackSpec, teamsSpec } from './channels/webhook.ts'
 import { testCommand, vapidCommand } from './commands.ts'
 import { configError } from './errors.ts'
+import { isLocalEnvironment } from './hosts.ts'
 import { createHandlers, type NcHandlers } from './http/handlers.ts'
 import { Transport } from './http/transport.ts'
 import { MESSAGES_EN } from './messages.ts'
 import { CONFIG_KEY, LOG_MODULE, PACKAGE_NAME, type PackageChannel, TABLES } from './names.ts'
 import { Deferral } from './preferences/deferral.ts'
 import { PreferenceGate } from './preferences/gate.ts'
-import { tableExists } from './preferences/orm.ts'
+import { hasColumn, tableExists } from './preferences/orm.ts'
 import { PreferenceStore } from './preferences/store.ts'
 import { ChannelRateLimiter } from './rate-limit.ts'
 import { preferencesScreen } from './screen.ts'
@@ -155,6 +157,9 @@ export class NotificationChannelsServiceProvider extends ServiceProvider {
             .post('/push-subscriptions', (ctx) => ready().subscribe(ctx))
             .name('notification-channels.push.store')
           router
+            .post('/push-subscriptions/forget', (ctx) => ready().forgetBrowser(ctx))
+            .name('notification-channels.push.forget')
+          router
             .delete('/push-subscriptions/{id}', (ctx) => ready().unsubscribe(ctx))
             .name('notification-channels.push.destroy')
           router
@@ -197,7 +202,22 @@ export class NotificationChannelsServiceProvider extends ServiceProvider {
       if (registration !== undefined)
         app.make(ScreenRegistryToken).for(PACKAGE_NAME).add(registration)
     }
+    const local = isLocalEnvironment(app.environment)
+    if (!local && app.container.has(NcFetcherToken))
+      throw configError(
+        `NcFetcherToken is bound while APP_ENV is ${app.environment}. It replaces the SSRF guard and is for tests only (local, testing); remove the binding.`,
+      )
     const missing = TABLES.filter((table) => !tableExists(table))
+    if (tenancyOn(app)) {
+      // A table migrated before tenancy was turned on has no tenant column, and the ORM would then
+      // share one user's choices and browsers across every team with the same user id. Refuse.
+      const column = tenantColumn(app)
+      const shared = TABLES.filter((table) => !missing.includes(table) && !hasColumn(table, column))
+      if (shared.length > 0)
+        throw configError(
+          `Tenancy is on, but ${shared.join(', ')} ${shared.length === 1 ? 'has' : 'have'} no ${column} column, so preferences and push subscriptions would be shared across teams. Add a migration that adds t.tenant() to ${shared.length === 1 ? 'it' : 'them'}, or run install:notification-channels --tenancy before migrating.`,
+        )
+    }
     if (missing.length > 0)
       logger.warn('notification-channels: tables are not in the schema', {
         tables: missing.join(', '),
@@ -221,13 +241,15 @@ export class NotificationChannelsServiceProvider extends ServiceProvider {
       timeoutMs: settings.http.timeoutMs,
       attempts: settings.http.attempts,
       allow: settings.http.allow,
-      ...(container.has(NcFetcherToken) ? { fetcher: container.make(NcFetcherToken) } : {}),
+      ...(container.has(NcFetcherToken) && isLocalEnvironment(context.environment)
+        ? { fetcher: container.make(NcFetcherToken) }
+        : {}),
     })
     const now = (): number => context.clock.now()
     this.#deps = {
       settings,
       transport,
-      limiter: new ChannelRateLimiter(() => rateStore(container)),
+      limiter: new ChannelRateLimiter(() => rateStore(container), rateSecret(app)),
       gate,
       deferral: new Deferral(
         (): NotificationQueue | undefined =>
@@ -287,6 +309,27 @@ function rateStore(container: Container): CacheStore {
 }
 
 /** Does the app use tenancy (`config/tenancy.ts` saying `enabled: true`)? */
+/**
+ * The key the recipient hash is made with: derived from the app key, so every worker counts a
+ * number under the same key and the key itself never reaches the cache. Without an app key (only
+ * possible outside a real app) a random one per process.
+ */
+function rateSecret(app: Application): Uint8Array {
+  const repository = app.configRepository
+  const key: unknown = repository.has('app.key') ? repository.get('app.key') : undefined
+  if (typeof key !== 'string' || key === '') return randomBytes(32)
+  return createHmac('sha256', key).update('notification-channels:rate-limit').digest()
+}
+
+/** The tenant column from `config/tenancy.ts` (`tenant_id` unless set). */
+function tenantColumn(app: Application): string {
+  const repository = app.configRepository
+  const column: unknown = repository.has('tenancy.column')
+    ? repository.get('tenancy.column')
+    : undefined
+  return typeof column === 'string' && /^[a-z][a-z0-9_]{0,62}$/.test(column) ? column : 'tenant_id'
+}
+
 function tenancyOn(app: Application): boolean {
   const repository = app.configRepository
   const tenancy: unknown = repository.has('tenancy') ? repository.get('tenancy') : undefined

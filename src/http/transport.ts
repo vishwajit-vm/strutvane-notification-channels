@@ -4,14 +4,19 @@
  *
  * - **SSRF:** `safeFetch` resolves the host once, refuses private, loopback, link-local and
  *   metadata addresses (unless the app lists a range in `http.allow`) and connects to the address
- *   it checked, so a DNS answer can't change between the check and the connection.
+ *   it checked, so a DNS answer can't change between the check and the connection. Requests to
+ *   providers that are always public (push services, Twilio) ignore `http.allow`: an
+ *   attacker-supplied push endpoint must never reach an internal range the app trusts for webhooks.
  * - **No redirects:** `maxRedirects: 0`. A webhook that answers 3xx is refused
  *   (`nc_redirect_refused`): following it would let a webhook owner point us anywhere.
  * - **Deadline and size:** `http.timeoutMs` (10 s) for the whole exchange; at most 64 KiB of the
  *   answer is read, since we only need a status and an error keyword.
  * - **Retries:** a 429, a 5xx, a timeout or a connection failure is tried again, up to
  *   `http.attempts` (3) in all, after 0.5 s and 2 s, or after `Retry-After` when it says 30 s or
- *   less. Anything else is answered at once. The last failure throws a retryable
+ *   less. Anything else is answered at once.
+ * - **One deadline for all attempts:** `http.timeoutMs` plus 10 s. A wait or an attempt that would
+ *   end past it is not started, so a webhook owner who answers `429 Retry-After: 30` holds a
+ *   worker for at most 20 s by default, not a minute and a half. The last failure throws a retryable
  *   {@link ChannelDeliveryError}, so a queue worker can try the whole job again later.
  *
  * Retrying a POST can deliver a message twice when the provider accepted it but its answer was
@@ -37,6 +42,12 @@ export const BACKOFF_MS: readonly number[] = Object.freeze([500, 2000])
 
 /** The longest `Retry-After` honoured in-process; a longer one fails the attempt (retryable). */
 export const MAX_RETRY_AFTER_SECONDS = 30
+
+/** Time for retries beyond `http.timeoutMs`: the deadline for all attempts together. */
+export const RETRY_BUDGET_MS = 10_000
+
+/** Below this much time left, another attempt is not worth starting. */
+const MIN_ATTEMPT_MS = 100
 
 /**
  * A DNS lookup: the addresses of a host name (tests inject one to aim a public name at a private
@@ -88,6 +99,8 @@ export interface TransportOptions {
   readonly resolver?: DnsResolver
   /** Waits between attempts (tests pass an instant one). */
   readonly sleep?: (ms: number) => Promise<void>
+  /** The clock for the deadline, in milliseconds (tests pass a fake one). */
+  readonly now?: () => number
 }
 
 /**
@@ -101,6 +114,11 @@ export interface TransportRequest {
   readonly url: URL
   readonly headers: Readonly<Record<string, string>>
   readonly body: string | Uint8Array
+  /**
+   * The destination is a provider that is always on the public internet (a push service,
+   * Twilio): `http.allow` is not applied, so no internal range is ever reachable through it.
+   */
+  readonly public?: boolean
 }
 
 const RETRYABLE_ERRORS: ReadonlySet<string> = new Set([
@@ -119,11 +137,13 @@ export class Transport {
   readonly #options: TransportOptions
   readonly #fetch: Fetcher
   readonly #sleep: (ms: number) => Promise<void>
+  readonly #now: () => number
 
   constructor(options: TransportOptions) {
     this.#options = options
     this.#fetch = options.fetcher ?? safeFetch
     this.#sleep = options.sleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+    this.#now = options.now ?? (() => performance.now())
   }
 
   /**
@@ -138,6 +158,7 @@ export class Transport {
    */
   async post(request: TransportRequest): Promise<TransportResponse> {
     const attempts = Math.max(1, this.#options.attempts)
+    const deadline = this.#now() + this.#options.timeoutMs + RETRY_BUDGET_MS
     for (let attempt = 1; ; attempt++) {
       const last = attempt >= attempts
       let failure: ChannelDeliveryError
@@ -147,10 +168,13 @@ export class Transport {
           method: 'POST',
           headers: request.headers,
           body: request.body,
-          timeoutMs: this.#options.timeoutMs,
+          timeoutMs: Math.max(
+            MIN_ATTEMPT_MS,
+            Math.min(this.#options.timeoutMs, Math.floor(deadline - this.#now())),
+          ),
           maxBytes: MAX_RESPONSE_BYTES,
           maxRedirects: 0,
-          allow: this.#options.allow,
+          allow: request.public === true ? [] : this.#options.allow,
           ...(this.#options.resolver === undefined ? {} : { resolver: this.#options.resolver }),
         })
         const status = response.status
@@ -195,7 +219,9 @@ export class Transport {
         this.#warn(request, attempt, { code: failure.reason ?? failure.code })
         if (!failure.retryable) throw failure
       }
-      if (last) throw failure
+      // The wait and at least a short attempt must fit before the deadline; otherwise stop now and
+      // let the queue try the whole job later.
+      if (last || this.#now() + waitMs + MIN_ATTEMPT_MS > deadline) throw failure
       await this.#sleep(waitMs)
     }
   }

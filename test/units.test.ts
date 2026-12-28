@@ -33,7 +33,7 @@ import {
   publicKeyOf,
   toBase64Url,
 } from '../src/push/keys.ts'
-import { ChannelRateLimiter, keyHash } from '../src/rate-limit.ts'
+import { ChannelRateLimiter } from '../src/rate-limit.ts'
 import { maskPhone, originOf } from '../src/redact.ts'
 import { phoneRoute, routeOf } from '../src/routes.ts'
 import { checkTwilio, resolveSettings } from '../src/settings.ts'
@@ -123,7 +123,21 @@ describe('resolveSettings', () => {
     ['too many channels', { channels: Array.from({ length: 101 }, () => 'sms') }, /at most 100/],
     ['timeout too small', { http: { timeoutMs: 1 } }, /http\.timeoutMs must be a whole number/],
     ['attempts not whole', { http: { attempts: 1.5 } }, /http\.attempts/],
-    ['allow *', { http: { allow: ['*'] } }, /never "\*"/],
+    ['allow *', { http: { allow: ['*'] } }, /wildcards are not allowed/],
+    ['allow everything (IPv4)', { http: { allow: ['0.0.0.0/0'] } }, /wider than \/8/],
+    ['allow everything (IPv6)', { http: { allow: ['::/0'] } }, /wider than \/32/],
+    ['allow a bad prefix', { http: { allow: ['10.0.0.0/33'] } }, /not a valid CIDR range/],
+    ['allow a wildcard host', { http: { allow: ['*.com'] } }, /wildcards are not allowed/],
+    ['allow metadata', { http: { allow: ['169.254.169.254/32'] } }, /metadata or link-local/],
+    ['allow a range over metadata', { http: { allow: ['169.0.0.0/8'] } }, /metadata or link-local/],
+    ['allow IPv6 metadata', { http: { allow: ['fd00:ec2::254'] } }, /metadata or link-local/],
+    [
+      'allow mapped metadata',
+      { http: { allow: ['::ffff:169.254.169.254'] } },
+      /metadata or link-local/,
+    ],
+    ['allow link-local IPv6', { http: { allow: ['fe80::/64'] } }, /metadata or link-local/],
+    ['bad country prefix', { sms: { allowedCountries: ['44'] } }, /sms\.allowedCountries/],
     ['bad host', { slack: { hosts: ['https://x'] } }, /slack\.hosts must only hold/],
     [
       'bad rate limit',
@@ -426,9 +440,9 @@ describe('errors', () => {
 })
 
 describe('ChannelRateLimiter', () => {
-  it('counts per channel, tenant and subject, and refuses over the limit (retryable)', async () => {
+  it('counts per channel and tenant, and refuses over the limit (retryable)', async () => {
     const store = new MemoryCacheStore({ clock: new StepClock() })
-    const limiter = new ChannelRateLimiter(() => store)
+    const limiter = new ChannelRateLimiter(() => store, new Uint8Array(32).fill(1))
     const limit = { max: 1, perSeconds: 60 }
     await limiter.hit('sms', 't1', limit)
     await expect(limiter.hit('sms', 't1', limit)).rejects.toMatchObject({
@@ -438,10 +452,33 @@ describe('ChannelRateLimiter', () => {
     })
     await limiter.hit('sms', 't2', limit)
     await limiter.hit('sms', undefined, limit)
-    await limiter.hit('sms', 't1', limit, keyHash('+1'))
-    await expect(limiter.hit('sms', 't1', limit, keyHash('+1'))).rejects.toMatchObject({
+  })
+
+  it('counts a recipient across tenants under a keyed hash the cache never sees in the clear', async () => {
+    const store = new MemoryCacheStore({ clock: new StepClock() })
+    const keys: string[] = []
+    const watched = new Proxy(store, {
+      get(target, prop, receiver) {
+        const value = Reflect.get(target, prop, receiver)
+        if (typeof value !== 'function') return value
+        return (key: unknown, ...rest: unknown[]) => {
+          if (typeof key === 'string') keys.push(key)
+          return Reflect.apply(value, target, [key, ...rest])
+        }
+      },
+    })
+    const limit = { max: 1, perSeconds: 60 }
+    const one = new ChannelRateLimiter(() => watched, new Uint8Array(32).fill(1))
+    await one.hitRecipient('sms', '+15550000000', limit)
+    await expect(one.hitRecipient('sms', '+15550000000', limit)).rejects.toMatchObject({
+      code: 'nc_rate_limited',
       reason: 'recipient_limit',
     })
-    expect(keyHash('+15550000000')).toMatch(/^[0-9a-f]{32}$/)
+    await one.hitRecipient('sms', '+15550000001', limit)
+    expect(keys.join(' ')).not.toContain('5550000000')
+    expect(one.subject('+15550000000')).toMatch(/^[0-9a-f]{32}$/)
+    // Another key gives another hash: a leaked cache can't be reversed by hashing every number.
+    const other = new ChannelRateLimiter(() => store, new Uint8Array(32).fill(2))
+    expect(other.subject('+15550000000')).not.toBe(one.subject('+15550000000'))
   })
 })

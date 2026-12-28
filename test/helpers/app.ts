@@ -50,6 +50,7 @@ export const APP_KEY: string = `base64:${randomBytes(32).toString('base64')}`
 /** Tenant ids (the framework requires UUIDs). */
 export const TENANT_A = '01937e2a-0000-7000-8000-00000000000a'
 export const TENANT_B = '01937e2a-0000-7000-8000-00000000000b'
+export const TENANT_C = '01937e2a-0000-7000-8000-00000000000c'
 
 /** A logger that keeps every entry. */
 export class MemoryLogger implements Logger {
@@ -230,6 +231,8 @@ export interface NcAppOptions {
   readonly settings?: Readonly<Record<string, unknown>> | null
   /** Skip creating the tables. */
   readonly tables?: boolean
+  /** Create the tables as installed with tenancy on or off (default: as `tenancy`). */
+  readonly tablesTenancy?: boolean
   /** Run as a non-owner role after migrating (PostgreSQL: row-level security applies). */
   readonly runtimeRole?: boolean
   /** `APP_ENV` (default `testing`). */
@@ -278,7 +281,7 @@ export async function ncApp(options: NcAppOptions = {}): Promise<NcApp> {
   const basePath = tempDir('nc-app-')
   mkdirSync(join(basePath, 'storage', 'framework'), { recursive: true })
   mkdirSync(join(basePath, 'storage', 'logs'), { recursive: true })
-  const replay = await replayFor(tenancy)
+  const replay = await replayFor(options.tablesTenancy ?? tenancy)
   const connection =
     engine === 'sqlite'
       ? new Connection(sqliteDriver(':memory:'))

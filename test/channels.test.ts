@@ -35,7 +35,16 @@ import { generateVapidKeys } from '../src/push/keys.ts'
 import { LogSmsProvider } from '../src/sms/log-provider.ts'
 import { TwilioSmsProvider } from '../src/sms/twilio-provider.ts'
 import { NcFetcherToken, SmsProviderToken } from '../src/tokens.ts'
-import { actor, MemoryLogger, ncApp, type Receiver, receiver, TENANT_A } from './helpers/app.ts'
+import {
+  actor,
+  MemoryLogger,
+  ncApp,
+  type Receiver,
+  receiver,
+  TENANT_A,
+  TENANT_B,
+  TENANT_C,
+} from './helpers/app.ts'
 
 type Data = { readonly number: string }
 
@@ -60,16 +69,24 @@ class InvoicePaid extends Notification<Data> {
 }
 
 const LOCAL = ['127.0.0.1']
+/** safeFetch allowed to reach this machine's receiver: the only way past `public` requests. */
+const loopbackFetch: typeof safeFetch = (target, options) =>
+  safeFetch(target, { ...options, allow: ['127.0.0.1/32'] })
 /** A fake Twilio auth token (never a real one). */
 const FAKE_TOKEN = 'test-token' // trufflehog:ignore
 
+/** invoice-paid is listed, so the preference centre governs it (unlisted types always go). */
+const PAID_TYPES = { 'invoice-paid': { label: 'Invoice paid' } }
+
 function local(extra: Readonly<Record<string, unknown>> = {}): Record<string, unknown> {
+  const preferences = (extra['preferences'] ?? {}) as Readonly<Record<string, unknown>>
   return {
     channels: ['slack', 'teams', 'sms'],
     http: { allow: ['127.0.0.1/32'], attempts: 1 },
     slack: { hosts: LOCAL },
     teams: { hosts: LOCAL },
     ...extra,
+    preferences: { types: PAID_TYPES, ...preferences },
   }
 }
 
@@ -368,11 +385,15 @@ describe('preferences and quiet hours', () => {
       status: 'skipped',
       reason: 'preference_off',
     })
-    // No tenant at all: no per-team preference applies.
+    // No tenant at all: the choices can't be read, so a governed type is not sent against them.
     const outside = await t.run(undefined, () =>
       manager.sendNow(user, new InvoicePaid({ number: '1' })),
     )
-    expect(outside.reports[0]?.channels[0]).toMatchObject({ status: 'sent' })
+    expect(outside.reports[0]?.channels[0]).toMatchObject({
+      status: 'skipped',
+      reason: 'no_tenant',
+    })
+    expect(t.logger.entries.find((e) => e.fields?.['reason'] === 'no_tenant')?.level).toBe('warn')
     const anonymous = await t.run(TENANT_A, () =>
       manager.sendNow(manager.route('slack', `${hook.origin}/x`), new InvoicePaid({ number: '1' })),
     )
@@ -386,6 +407,46 @@ describe('preferences and quiet hours', () => {
     const failed = t.logger.entries.find((e) => e.fields?.['outcome'] === 'failed')
     expect(failed?.fields).toMatchObject({ code: 'nc_unavailable', retryable: true })
     expect(hook.requests).toHaveLength(0)
+  })
+
+  it('never governs a type the app did not list: (*, *) off and quiet hours leave it alone', async () => {
+    const hook = await receiver()
+    const t = await ncApp({ settings: local({ preferences: { types: {} } }) })
+    t.clock.set(Date.UTC(2026, 11, 28, 23, 0, 0))
+    await t.run(undefined, async () => {
+      const store = new PreferenceStore()
+      await store.setPreferences({ type: 'users', id: '1' }, [
+        { type: '*', channel: '*', enabled: false },
+      ])
+      await store.setQuietHours(
+        { type: 'users', id: '1' },
+        { start: '22:00', end: '07:00', timezone: 'UTC' },
+      )
+    })
+    // A sign-in code (here: any unlisted type) goes now, on every channel.
+    expect(await send(t.app, 'slack', `${hook.origin}/x`)).toMatchObject({ status: 'sent' })
+    expect(await send(t.app, 'sms', '+15551234567')).toMatchObject({ status: 'sent' })
+    const user = notifiable({ type: 'users', id: '1' })
+    expect(
+      await t.run(undefined, () =>
+        respectsPreferences(user, 'mail', new InvoicePaid({ number: '1' })),
+      ),
+    ).toBe(true)
+  })
+
+  it('skips a governed type for built-in channels too when sent outside a tenant', async () => {
+    const t = await ncApp({ tenancy: true, settings: local() })
+    const user = notifiable({ type: 'users', id: '1' })
+    expect(
+      await t.run(undefined, () =>
+        respectsPreferences(user, 'mail', new InvoicePaid({ number: '1' })),
+      ),
+    ).toBe(false)
+    expect(
+      await t.run(TENANT_A, () =>
+        respectsPreferences(user, 'mail', new InvoicePaid({ number: '1' })),
+      ),
+    ).toBe(true)
   })
 
   it('lets built-in channels honour preferences through respectsPreferences()', async () => {
@@ -454,15 +515,47 @@ describe('sms', () => {
     expect(t.logger.dump()).toContain('recipient_limit')
   })
 
+  it('counts a number across tenants, under a keyed hash', async () => {
+    const t = await ncApp({
+      tenancy: true,
+      settings: local({ sms: { perRecipient: { max: 2, perSeconds: 3600 } } }),
+    })
+    InvoicePaid.channels = ['sms']
+    const manager = t.app.make(NotificationManagerToken)
+    // An on-demand route, so no tenant preference is read: only the limits decide.
+    const text = (tenant: string) =>
+      settle(() =>
+        t.run(tenant, () =>
+          manager.sendNow(manager.route('sms', '+15551234567'), new InvoicePaid({ number: '1' })),
+        ),
+      )
+    expect(await text(TENANT_A)).toMatchObject({ status: 'sent' })
+    expect(await text(TENANT_B)).toMatchObject({ status: 'sent' })
+    // A third team gets nothing more through to the same number.
+    expect(await text(TENANT_C)).toMatchObject({ status: 'failed', reason: 'recipient_limit' })
+  })
+
+  it('refuses numbers outside sms.allowedCountries', async () => {
+    const t = await ncApp({ settings: local({ sms: { allowedCountries: ['+1', '+44'] } }) })
+    expect(await send(t.app, 'sms', '+15551234567')).toMatchObject({ status: 'sent' })
+    expect(await send(t.app, 'sms', '+447700900123')).toMatchObject({ status: 'sent' })
+    expect(await send(t.app, 'sms', '+8821234567')).toMatchObject({
+      status: 'failed',
+      reason: 'country_not_allowed',
+    })
+  })
+
   it('sends through Twilio: form body, Basic auth, numeric error codes only', async () => {
     const twilio = await receiver()
     twilio.answer(() => ({ status: 201, body: '{"sid":"SM1"}' }))
     const logger = new MemoryLogger()
+    // Twilio requests ignore http.allow (always public); only a test fetcher reaches loopback.
     const transport = new Transport({
       logger,
       timeoutMs: 5000,
       attempts: 1,
-      allow: ['127.0.0.1/32'],
+      allow: [],
+      fetcher: loopbackFetch,
     })
     const sid = `AC${'0'.repeat(32)}`
     const provider = new TwilioSmsProvider(
@@ -550,9 +643,11 @@ describe('web push', () => {
     const t = await ncApp({
       settings: {
         channels: ['web-push'],
-        http: { allow: ['127.0.0.1/32'], attempts: 1 },
+        http: { attempts: 1 },
         webPush: { ...vapid, subject: 'mailto:ops@example.com', hosts: LOCAL, ttlSeconds: 60 },
       },
+      // Push requests ignore http.allow (always public); the test fetcher reaches the receiver.
+      before: (app) => app.container.value(NcFetcherToken, loopbackFetch),
     })
     const browser = createECDH('prime256v1')
     browser.generateKeys()

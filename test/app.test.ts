@@ -14,6 +14,7 @@ import installerDefault, { installer } from '../src/installer.ts'
 import { generateVapidKeys } from '../src/push/keys.ts'
 import { preferencesScreen, SCREEN_ID } from '../src/screen.ts'
 import { resolveSettings } from '../src/settings.ts'
+import { NcFetcherToken } from '../src/tokens.ts'
 import { actor, ncApp, receiver, tempDir } from './helpers/app.ts'
 
 /** A fake Twilio auth token (never a real one). */
@@ -49,6 +50,38 @@ describe('provider boot', () => {
             twilio: { accountSid: sid, authToken: FAKE_TOKEN },
           },
         },
+      }),
+    ).resolves.toBeDefined()
+  })
+
+  it('refuses tenancy over tables installed without the tenant column', async () => {
+    // Installed before tenancy was turned on: every team's choices would be shared.
+    await expect(ncApp({ tenancy: true, tablesTenancy: false })).rejects.toMatchObject({
+      cause: { code: 'nc_invalid_config', message: expect.stringMatching(/no tenant_id column/) },
+    })
+    await expect(
+      ncApp({ tenancy: true, tablesTenancy: false, engine: 'pglite' }),
+    ).rejects.toMatchObject({
+      cause: { code: 'nc_invalid_config' },
+    })
+    await expect(ncApp({ tenancy: true })).resolves.toBeDefined()
+  })
+
+  it('honours the test fetcher only in local and testing', async () => {
+    const fetcher = (() => Promise.reject(new Error('not reached'))) as never
+    await expect(
+      ncApp({
+        environment: 'production',
+        settings: { channels: ['slack'] },
+        before: (app) => app.container.value(NcFetcherToken, fetcher),
+      }),
+    ).rejects.toMatchObject({
+      cause: { code: 'nc_invalid_config', message: expect.stringMatching(/tests only/) },
+    })
+    await expect(
+      ncApp({
+        settings: { channels: ['slack'] },
+        before: (app) => app.container.value(NcFetcherToken, fetcher),
       }),
     ).resolves.toBeDefined()
   })
@@ -91,11 +124,17 @@ describe('provider boot', () => {
 
 type Out = { lines: string[] }
 
-function context(args: Record<string, unknown>, flags: Record<string, unknown>, out: Out) {
+function context(
+  args: Record<string, unknown>,
+  flags: Record<string, unknown>,
+  out: Out,
+  env: Record<string, string | undefined> = {},
+) {
   const push = (text: string) => void out.lines.push(text)
   return {
     args,
     flags,
+    services: { env },
     out: { line: push, success: push, info: push, warn: push, raw: push, table: () => undefined },
   } as never
 }
@@ -126,6 +165,14 @@ describe('commands', () => {
       context({ channel: 'sms' }, { to: '+15551234567', message: 'Hello' }, out),
     )
     expect(sms).toEqual({ data: { status: 'sent' } })
+    // The route can come from an environment variable, out of shell history.
+    const fromEnv = await command.run(
+      context({ channel: 'slack' }, { 'to-env': 'SLACK_TEST_WEBHOOK' }, out, {
+        SLACK_TEST_WEBHOOK: url,
+      }),
+    )
+    expect(fromEnv).toEqual({ data: { status: 'sent' } })
+    expect(hook.requests).toHaveLength(2)
     expect(out.lines.join('\n')).not.toContain('secret')
   })
 
@@ -147,7 +194,12 @@ describe('commands', () => {
       /must be slack, teams, sms or web-push/,
     )
     await expect(run({ channel: 'teams' }, { to: 'x' })).rejects.toThrow(/not enabled/)
-    await expect(run({ channel: 'slack' }, {})).rejects.toThrow(/--to is required/)
+    await expect(run({ channel: 'slack' }, {})).rejects.toThrow(/--to \(or --to-env\) is required/)
+    await expect(run({ channel: 'slack' }, { to: 'x', 'to-env': 'A' })).rejects.toThrow(/not both/)
+    await expect(run({ channel: 'slack' }, { 'to-env': 'lower' })).rejects.toThrow(/must name/)
+    await expect(run({ channel: 'slack' }, { 'to-env': 'UNSET_VAR' })).rejects.toThrow(
+      /UNSET_VAR is not set/,
+    )
     await expect(run({ channel: 'slack' }, { to: 'x', message: 'a\u0000' })).rejects.toThrow(
       /--message/,
     )
@@ -246,6 +298,13 @@ describe('installer', () => {
       '@strutvane/notification-channels/provider',
     )
     expect(read(root, 'config/index.ts')).toMatch(/notificationChannels/)
+  })
+
+  it("warns when it can't tell whether tenancy is on", async () => {
+    const root = skeleton(`export default { enabled: process.env.TENANCY === 'on' }\n`)
+    const result = await runInstaller(installer, { projectRoot: root })
+    expect(read(root, MIGRATIONS.preferences)).not.toContain('t.tenant(')
+    expect(result.messages.map((m) => m.message).join(' ')).toMatch(/can't read.*--tenancy/)
   })
 
   it('adds the tenant column when tenancy is on (comments ignored), or when answered', async () => {

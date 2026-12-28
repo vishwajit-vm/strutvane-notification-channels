@@ -19,6 +19,7 @@ Slack, Microsoft Teams, SMS and web push channels for the framework's notificati
 
 - `src/provider.ts`: registers the channels, routes, messages and commands; checks the SMS driver and registers the screen at boot.
 - `src/settings.ts`: strict config (`notificationChannels` key), `checkTwilio`.
+- `src/allow.ts`: the rules for `http.allow` (CIDR floors, no metadata overlap, exact hosts).
 - `src/channels/`: `pipeline.ts` (gate → route → message → rate limit → deliver), one spec per channel.
 - `src/messages/`: the builders apps return from `toSlack/Teams/Sms/WebPush()`.
 - `src/http/`: `transport.ts` (safeFetch, retries), `handlers.ts` + `input.ts` (preference API).

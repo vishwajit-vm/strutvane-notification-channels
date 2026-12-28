@@ -35,7 +35,11 @@ export const installer: DevkitInstaller = {
   description: 'Notification channels: config, .env keys, three migrations and provider',
   async install(ctx: DevkitInstallContext): Promise<void> {
     await writeOnce(ctx, CONFIG_PATH, CONFIG_SOURCE)
-    const { tenancy, column } = await tenancyOf(ctx)
+    const { tenancy, column, unsure } = await tenancyOf(ctx)
+    if (unsure)
+      ctx.log.warn(
+        "config/tenancy.ts sets enabled from code this installer can't read, so it assumed tenancy is off. If teams are on, run install:notification-channels --tenancy before migrating (the app refuses to boot with tables that lack the tenant column).",
+      )
     const sources = migrationSources(tenancy, column)
     let wrote = false
     for (const [name, path] of Object.entries(MIGRATIONS) as [keyof typeof MIGRATIONS, string][]) {
@@ -76,7 +80,7 @@ async function writeOnce(ctx: DevkitInstallContext, path: string, source: string
 /** Tenancy from `--tenancy`, else `config/tenancy.ts` (comments stripped before reading it). */
 async function tenancyOf(
   ctx: DevkitInstallContext,
-): Promise<{ readonly tenancy: boolean; readonly column: string }> {
+): Promise<{ readonly tenancy: boolean; readonly column: string; readonly unsure: boolean }> {
   const exists = await ctx.fs.exists('config/tenancy.ts')
   const code = exists
     ? (await ctx.fs.read('config/tenancy.ts'))
@@ -85,6 +89,11 @@ async function tenancyOf(
     : ''
   const column = /\bcolumn\s*:\s*['"]([a-z][a-z0-9_]{0,62})['"]/.exec(code)?.[1] ?? 'tenant_id'
   const answer = ctx.answers['tenancy']
-  const tenancy = typeof answer === 'boolean' ? answer : /\benabled\s*:\s*true\b/.test(code)
-  return { tenancy, column }
+  if (typeof answer === 'boolean') return { tenancy: answer, column, unsure: false }
+  const literal = /\benabled\s*:\s*(true|false)\b/.exec(code)?.[1]
+  return {
+    tenancy: literal === 'true',
+    column,
+    unsure: literal === undefined && /\benabled\s*:/.test(code),
+  }
 }

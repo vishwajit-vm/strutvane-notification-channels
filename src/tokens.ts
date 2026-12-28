@@ -53,7 +53,9 @@ export const SmsProviderToken: Token<SmsProvider> = token<SmsProvider>(
 
 /**
  * The fetch the channels use (the framework's `safeFetch` unless bound): for tests that aim the
- * channels at a local receiver. Never bind it in production code.
+ * channels at a local receiver. Honoured only when `APP_ENV` is `local` or `testing`; in any other
+ * environment the app refuses to boot with it bound, because it would replace the SSRF guard and
+ * receive every credential the channels send.
  *
  * @example
  * app.container.value(NcFetcherToken, myRecordingFetch)

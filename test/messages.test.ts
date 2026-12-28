@@ -30,16 +30,19 @@ describe('SlackMessage', () => {
         text: 'Hi &lt;@U123&gt; &amp; &lt;!here&gt;',
         blocks: [
           { type: 'header', text: { type: 'plain_text', text: 'Head &lt;b&gt;', emoji: true } },
-          { type: 'section', text: { type: 'mrkdwn', text: '*bold* &lt;https://evil|click&gt;' } },
+          {
+            type: 'section',
+            text: { type: 'mrkdwn', text: '*bold* &lt;https://evil|click&gt;', verbatim: true },
+          },
           {
             type: 'section',
             fields: [
-              { type: 'mrkdwn', text: 'a' },
-              { type: 'mrkdwn', text: 'b&gt;' },
+              { type: 'mrkdwn', text: 'a', verbatim: true },
+              { type: 'mrkdwn', text: 'b&gt;', verbatim: true },
             ],
           },
           { type: 'divider' },
-          { type: 'context', elements: [{ type: 'mrkdwn', text: 'ctx &amp;' }] },
+          { type: 'context', elements: [{ type: 'mrkdwn', text: 'ctx &amp;', verbatim: true }] },
           {
             type: 'actions',
             elements: [
@@ -76,7 +79,7 @@ describe('SlackMessage', () => {
       .button('ok', `https://a.example.com/${'x'.repeat(3000)}`)
     expect(problemsOf(many.render('production'))).toEqual([
       'The text must be non-empty text.',
-      'A header may have at most 150 characters.',
+      'A header may have at most 150 characters (& < > count as 4 to 5 once escaped).',
       'A header contains control characters.',
       'A section contains control characters.',
       'Fields must list 1 to 10 items.',
@@ -97,6 +100,22 @@ describe('SlackMessage', () => {
     const blocks = new SlackMessage('x')
     for (let i = 0; i < 51; i++) blocks.divider()
     expect(problemsOf(blocks.render('production'))[0]).toContain('at most 50 blocks')
+  })
+
+  it('measures length after escaping, and refuses invisible characters in one-line text', () => {
+    // 30 ampersands are 150 characters once escaped: the limit exactly. 31 are too many.
+    expect(new SlackMessage('x').header('&'.repeat(30)).render('production').ok).toBe(true)
+    expect(problemsOf(new SlackMessage('x').header('&'.repeat(31)).render('production'))).toEqual([
+      'A header may have at most 150 characters (& < > count as 4 to 5 once escaped).',
+    ])
+    for (const invisible of ['\u200B', '\u200C', '\u200E', '\u200F', '\u061C', '\uFEFF'])
+      expect(
+        problemsOf(new SlackMessage('x').header(`pay${invisible}pal`).render('production')),
+      ).toEqual(['A header contains control characters.'])
+    // The zero-width joiner builds emoji sequences, so it stays allowed.
+    expect(
+      new SlackMessage('x').header('Team \u{1F468}\u200D\u{1F4BB}').render('production').ok,
+    ).toBe(true)
   })
 
   it('never leaves a raw <, > or & in any text (property)', () => {

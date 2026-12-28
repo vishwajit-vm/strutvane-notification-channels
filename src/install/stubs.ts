@@ -101,8 +101,10 @@ export default defineConfig((env) => ({
       messagingServiceSid: env.optional('TWILIO_MESSAGING_SERVICE_SID'),
     },
     rateLimit: { max: 60, perSeconds: 60 },
-    /** Texts one number may get. */
+    /** Texts one number may get, across every team. */
     perRecipient: { max: 5, perSeconds: 3600 },
+    /** Calling codes texts may go to, for example ['+1', '+44']; empty: any country. */
+    allowedCountries: [],
   },
   webPush: {
     publicKey: env.optional('VAPID_PUBLIC_KEY'),

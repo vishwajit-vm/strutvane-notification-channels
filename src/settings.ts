@@ -12,6 +12,7 @@
  * @module
  */
 import type { Permission } from '@strutvane/framework/contracts'
+import { allowProblem } from './allow.ts'
 import { configError } from './errors.ts'
 import { HOST_PATTERN } from './hosts.ts'
 import {
@@ -88,6 +89,8 @@ export interface NcSettings {
     readonly twilio: TwilioSettings
     readonly rateLimit: RateLimit
     readonly perRecipient: RateLimit
+    /** Calling-code prefixes texts may go to (`['+1', '+44']`); empty: any country. */
+    readonly allowedCountries: readonly string[]
   }
   readonly webPush: {
     readonly keys: VapidKeys | undefined
@@ -189,6 +192,18 @@ function listAt(
     if (typeof item !== 'string' || !test(item))
       throw configError(`${path} must only hold ${what}.`)
   return Object.freeze([...new Set(value as string[])])
+}
+
+function allowAt(value: unknown): readonly string[] {
+  const list = listAt(value, 'http.allow', (entry) => entry !== '', [], 'CIDR ranges or host names')
+  for (const entry of list) {
+    const problem = allowProblem(entry)
+    if (problem !== undefined)
+      throw configError(
+        `http.allow: "${entry.slice(0, 60)}" is ${problem}. List only the internal ranges or exact hosts a webhook may reach.`,
+      )
+  }
+  return list
 }
 
 function rateLimitAt(value: unknown, path: string, fallback: RateLimit): RateLimit {
@@ -346,6 +361,7 @@ export function resolveSettings(value: unknown): NcSettings {
     'twilio',
     'rateLimit',
     'perRecipient',
+    'allowedCountries',
   ])
   const push = objectAt(raw['webPush'], 'webPush', [
     'publicKey',
@@ -400,13 +416,7 @@ export function resolveSettings(value: unknown): NcSettings {
     http: Object.freeze({
       timeoutMs: wholeAt(http['timeoutMs'], 'http.timeoutMs', 100, 60_000, 10_000),
       attempts: wholeAt(http['attempts'], 'http.attempts', 1, 5, 3),
-      allow: listAt(
-        http['allow'],
-        'http.allow',
-        (entry) => entry.trim() !== '' && entry !== '*',
-        [],
-        'CIDR ranges or host names (never "*")',
-      ),
+      allow: allowAt(http['allow']),
     }),
     slack: Object.freeze({
       hosts: hostsAt(slack['hosts'], 'slack.hosts', DEFAULT_SLACK_HOSTS),
@@ -422,6 +432,13 @@ export function resolveSettings(value: unknown): NcSettings {
       allowLogInProduction: boolAt(sms['allowLogInProduction'], 'sms.allowLogInProduction', false),
       twilio: twilioAt(sms['twilio']),
       rateLimit: rateLimitAt(sms['rateLimit'], 'sms.rateLimit', { max: 60, perSeconds: 60 }),
+      allowedCountries: listAt(
+        sms['allowedCountries'],
+        'sms.allowedCountries',
+        (prefix) => /^\+[1-9][0-9]{0,3}$/.test(prefix),
+        [],
+        'calling-code prefixes such as +1 or +44',
+      ),
       perRecipient: rateLimitAt(sms['perRecipient'], 'sms.perRecipient', {
         max: 5,
         perSeconds: 3600,

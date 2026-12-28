@@ -93,11 +93,17 @@ export function testCommand(options: TestCommandOptions): AnyCommand {
         type: 'string',
         description: 'The route: webhook URL, phone number or subscription JSON',
       },
+      'to-env': {
+        type: 'string',
+        description:
+          'The name of an environment variable holding the route (keeps a webhook URL out of shell history)',
+      },
       message: { type: 'string', description: 'The text (default: a short test text)' },
     },
     examples: [
       'node strut notification-channels:test slack --to=https://hooks.slack.com/services/T000/B000/XXXX',
       'node strut notification-channels:test sms --to=+15551234567 --message="Hello"',
+      'SLACK_TEST_WEBHOOK=… node strut notification-channels:test slack --to-env=SLACK_TEST_WEBHOOK',
     ],
     async run(ctx) {
       const channel = ctx.args.channel
@@ -109,8 +115,7 @@ export function testCommand(options: TestCommandOptions): AnyCommand {
           `The ${channel} channel is not enabled.`,
           'Add it to channels in config/notification-channels.ts.',
         )
-      const to = ctx.flags.to
-      if (typeof to !== 'string' || to === '') throw usage('--to is required.', hint)
+      const to = routeArgument(ctx.flags.to, ctx.flags['to-env'], ctx.services.env, hint)
       const message = ctx.flags.message ?? 'This is a test message from Strutvane.'
       if (!isCleanText(message, 500))
         throw usage('--message must be plain text of at most 500 characters.', hint)
@@ -131,6 +136,28 @@ export function testCommand(options: TestCommandOptions): AnyCommand {
       return { data: { status: outcome?.status ?? 'unknown', reason: outcome?.reason ?? null } }
     },
   })
+}
+
+/**
+ * The route from `--to`, or from the variable `--to-env` names (exactly one of them). A webhook URL
+ * is a secret: on the command line it lands in shell history and the process list.
+ */
+function routeArgument(
+  to: string | undefined,
+  toEnv: string | undefined,
+  env: Readonly<Record<string, string | undefined>>,
+  hint: string,
+): string {
+  if (to !== undefined && toEnv !== undefined) throw usage('Give --to or --to-env, not both.', hint)
+  if (toEnv !== undefined) {
+    if (!/^[A-Z][A-Z0-9_]{0,63}$/.test(toEnv))
+      throw usage('--to-env must name an environment variable such as SLACK_TEST_WEBHOOK.', hint)
+    const value = env[toEnv]
+    if (value === undefined || value === '') throw usage(`${toEnv} is not set.`, hint)
+    return value
+  }
+  if (typeof to !== 'string' || to === '') throw usage('--to (or --to-env) is required.', hint)
+  return to
 }
 
 function routeFor(channel: PackageChannel, to: string, hint: string): unknown {
