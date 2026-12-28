@@ -4,7 +4,7 @@
  *
  * @module
  */
-import { type NcError, type NcErrorCode, PROBLEMS } from '../errors.ts'
+import { type NcError, type NotificationChannelsErrorCode, PROBLEMS } from '../errors.ts'
 
 /** Headers on every answer. */
 export const BASE_HEADERS: Readonly<Record<string, string>> = Object.freeze({
@@ -35,9 +35,9 @@ export function json(status: number, value: unknown): Response {
  * A problem from the catalog: fixed title and hint, never request input.
  *
  * @example
- * problem('nc_not_found')
+ * problem('notification_channels_not_found')
  */
-export function problem(code: NcErrorCode): Response {
+export function problem(code: NotificationChannelsErrorCode): Response {
   const known = PROBLEMS[code]
   return json(known.status, {
     type: 'about:blank',
@@ -52,7 +52,7 @@ export function problem(code: NcErrorCode): Response {
  * The problem for an {@link NcError}, with its issues grouped per field (`fieldErrors`) for forms.
  *
  * @example
- * problemFrom(new NcError('nc_validation_failed', { issues }))
+ * problemFrom(new NcError('notification_channels_validation_failed', { issues }))
  */
 export function problemFrom(error: NcError): Response {
   const fieldErrors: Record<string, string[]> = Object.create(null) as Record<string, string[]>

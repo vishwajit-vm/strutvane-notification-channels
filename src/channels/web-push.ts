@@ -19,6 +19,7 @@
  *
  * @module
  */
+import { createHash } from 'node:crypto'
 import type { ChannelResult } from '@strutvane/framework'
 import { runWithTenant } from '@strutvane/framework/database'
 import { ChannelDeliveryError, errorCode, isDeliveryError } from '../errors.ts'
@@ -41,6 +42,17 @@ async function bestEffort(tenantId: string | undefined, work: () => Promise<void
   }
 }
 
+/**
+ * A push `Topic` from the notification id: 32 base64url characters (RFC 8030's limit), the same
+ * for every redelivery of the notification.
+ *
+ * @example
+ * topicFor('0193…') // 'q2v…'
+ */
+export function topicFor(id: string): string {
+  return createHash('sha256').update(id).digest('base64url').slice(0, 32)
+}
+
 /** The most subscriptions one route may list. */
 export const MAX_ROUTE_SUBSCRIPTIONS = 10
 
@@ -53,7 +65,10 @@ interface PushRoute {
 }
 
 function invalidRoute(reason: string): ChannelDeliveryError {
-  return new ChannelDeliveryError('nc_invalid_route', 'web-push', { retryable: false, reason })
+  return new ChannelDeliveryError('notification_channels_invalid_route', 'web-push', {
+    retryable: false,
+    reason,
+  })
 }
 
 /**
@@ -133,14 +148,17 @@ export function webPushSpec(deps: ChannelDeps): ChannelSpec<readonly PushRoute[]
     message(raw) {
       if (!(raw instanceof WebPushMessage))
         throw invalidMessage('web-push', ['toWebPush() must return a WebPushMessage.'])
-      const rendered = raw.render(deps.environment)
+      const rendered = raw.render(deps.environment, {
+        appUrl: deps.appUrl,
+        allowExternalUrls: settings.allowExternalUrls,
+      })
       if (!rendered.ok) throw invalidMessage('web-push', rendered.problems)
       return rendered
     },
     async deliver(routes, message, delivery): Promise<ChannelResult> {
       const keys = settings.keys
       if (keys === undefined)
-        throw new ChannelDeliveryError('nc_invalid_config', 'web-push', {
+        throw new ChannelDeliveryError('notification_channels_invalid_config', 'web-push', {
           retryable: false,
           reason: 'vapid_missing',
         })
@@ -148,7 +166,15 @@ export function webPushSpec(deps: ChannelDeps): ChannelSpec<readonly PushRoute[]
       let sent = 0
       let gone = 0
       let failure: unknown
+      // A push service replaces an undelivered push with the same Topic, so a redelivery of this
+      // notification (an ambiguous timeout) can't show twice (RFC 8030 §5.4).
+      const topic = message.topic ?? topicFor(delivery.id)
       for (const route of routes) {
+        const target = route.id === undefined ? route.endpoint.href : `subscription:${route.id}`
+        if (await deps.ledger.seen(delivery.id, 'web-push', target)) {
+          sent++
+          continue
+        }
         try {
           const keysOf = subscriptionKeys({ p256dh: route.p256dh, auth: route.auth })
           if (keysOf === undefined) throw invalidRoute('invalid_keys')
@@ -162,12 +188,13 @@ export function webPushSpec(deps: ChannelDeps): ChannelSpec<readonly PushRoute[]
               'content-type': 'application/octet-stream',
               ttl: String(message.ttl ?? settings.ttlSeconds),
               urgency: message.urgency,
-              ...(message.topic === undefined ? {} : { topic: message.topic }),
+              topic,
             },
             body: encryptPayload(payload, keysOf),
           })
           if (response.ok) {
             sent++
+            await deps.ledger.record(delivery.id, 'web-push', target)
             const stored = route.id
             if (stored !== undefined)
               await bestEffort(delivery.tenantId, () =>
@@ -179,7 +206,7 @@ export function webPushSpec(deps: ChannelDeps): ChannelSpec<readonly PushRoute[]
             if (stored !== undefined)
               await bestEffort(delivery.tenantId, () => deps.store.forget(stored))
           } else
-            throw new ChannelDeliveryError('nc_provider_rejected', 'web-push', {
+            throw new ChannelDeliveryError('notification_channels_provider_rejected', 'web-push', {
               retryable: false,
               status: response.status,
               reason:
@@ -201,7 +228,7 @@ export function webPushSpec(deps: ChannelDeps): ChannelSpec<readonly PushRoute[]
       if (sent > 0) return { status: 'sent' }
       if (failure !== undefined) {
         if (isDeliveryError(failure)) throw failure
-        throw new ChannelDeliveryError('nc_network', 'web-push', {
+        throw new ChannelDeliveryError('notification_channels_network', 'web-push', {
           retryable: true,
           reason: 'unexpected',
           cause: failure,

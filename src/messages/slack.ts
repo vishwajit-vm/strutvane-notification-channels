@@ -59,6 +59,7 @@ export function escapeSlack(text: string): string {
 type Block =
   | { readonly kind: 'header'; readonly text: string }
   | { readonly kind: 'section'; readonly text: string }
+  | { readonly kind: 'mrkdwn'; readonly text: string }
   | { readonly kind: 'fields'; readonly fields: readonly string[] }
   | { readonly kind: 'divider' }
   | { readonly kind: 'context'; readonly text: string }
@@ -94,6 +95,16 @@ export class SlackMessage {
   /** A paragraph (`*bold*`, `_italic_` allowed; links and mentions are escaped). */
   section(text: string): this {
     this.#blocks.push({ kind: 'section', text })
+    return this
+  }
+
+  /**
+   * A paragraph of **trusted** mrkdwn, sent as written: links (`<https://…|label>`) and mentions
+   * work. Never pass text a user or customer wrote: it could ping `<!channel>` or add a link.
+   * Length and control characters are still checked.
+   */
+  mrkdwn(trusted: string): this {
+    this.#blocks.push({ kind: 'mrkdwn', text: trusted })
     return this
   }
 
@@ -147,6 +158,12 @@ export class SlackMessage {
       if (hasControl(value, multiline)) problems.push(`${what} contains control characters.`)
       return escaped
     }
+    const raw = (value: string, what: string, max: number): string => {
+      if (value.length === 0) problems.push(`${what} must be non-empty text.`)
+      if (codePoints(value) > max) problems.push(`${what} may have at most ${max} characters.`)
+      if (hasControl(value, true)) problems.push(`${what} contains control characters.`)
+      return value
+    }
     const text = check(this.#text, 'The text', SLACK_LIMITS.text)
     const blocks: Readonly<Record<string, unknown>>[] = []
     const buttons: Readonly<Record<string, unknown>>[] = []
@@ -168,6 +185,16 @@ export class SlackMessage {
             text: {
               type: 'mrkdwn',
               text: check(block.text, 'A section', SLACK_LIMITS.section),
+              verbatim: true,
+            },
+          })
+          break
+        case 'mrkdwn':
+          blocks.push({
+            type: 'section',
+            text: {
+              type: 'mrkdwn',
+              text: raw(block.text, 'A trusted mrkdwn section', SLACK_LIMITS.section),
               verbatim: true,
             },
           })

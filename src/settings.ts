@@ -14,7 +14,7 @@
 import type { Permission } from '@strutvane/framework/contracts'
 import { allowProblem } from './allow.ts'
 import { configError } from './errors.ts'
-import { HOST_PATTERN } from './hosts.ts'
+import { isHostPattern, isLocalEnvironment } from './hosts.ts'
 import {
   ANY,
   CHANNEL_NAME,
@@ -46,8 +46,14 @@ export interface RateLimit {
  */
 export interface TypeSettings {
   readonly type: string
-  /** What the user reads (plain text). */
+  /** What the user reads (plain text; the type name when the config gives a catalog key). */
   readonly label: string
+  /**
+   * The catalog key of the label (RFC-0003): the configured key when `label` is one
+   * (`notification-channels.types.invoice-paid`), else `notification-channels.types.<type>`, which
+   * the provider registers with the plain label so an app catalog can translate it.
+   */
+  readonly labelKey: string
   /** The channels a user may switch for this type; `null`: every channel the app uses. */
   readonly channels: readonly string[] | null
   /** On unless the user turns it off (`true`), or off unless turned on (`false`). */
@@ -91,6 +97,15 @@ export interface NcSettings {
     readonly perRecipient: RateLimit
     /** Calling-code prefixes texts may go to (`['+1', '+44']`); empty: any country. */
     readonly allowedCountries: readonly string[]
+    /** Texts the whole app may send per UTC day; `null`: no cap. */
+    readonly dailyMax: number | null
+    /** Texts one tenant may send per UTC day; `null`: no cap. */
+    readonly perTenantDailyMax: number | null
+    /**
+     * Retry a text whose request may already have reached the provider (a timeout, a reset)?
+     * `false` (the default): a lost answer must not turn into two texts.
+     */
+    readonly retryAfterWrite: boolean
   }
   readonly webPush: {
     readonly keys: VapidKeys | undefined
@@ -98,6 +113,8 @@ export interface NcSettings {
     readonly ttlSeconds: number
     readonly maxSubscriptions: number
     readonly rateLimit: RateLimit
+    /** Let click URLs leave the app (`APP_URL`'s origin); `false`: app paths and that origin only. */
+    readonly allowExternalUrls: boolean
   }
   readonly preferences: {
     /** The notifiable type of signed-in users (`users`). */
@@ -106,10 +123,18 @@ export interface NcSettings {
     readonly urgentTypes: readonly string[]
     /** A permission the API needs on top of being signed in; `null`: none. */
     readonly permission: Permission | null
-    /** The permission that shows the admin screen; `null`: no screen. */
-    readonly screenPermission: Permission | null
+    /**
+     * Govern the framework's own channels too, once it has a delivery hook (RFC-0038 §11 gap 1).
+     * Off by default so an upgrade never silently stops mail or the bell; the installer writes
+     * `true` for new apps. Until the hook exists, `respectsPreferences()` is the per-class opt-in.
+     */
+    readonly builtIns: boolean
     readonly types: Readonly<Record<string, TypeSettings>>
   }
+  /** Permission names: `view` shows the screen (`null`: no screen). */
+  readonly permissions: { readonly view: Permission | null }
+  /** The screen's path in the UI (it must not meet a resource's UI path). */
+  readonly uiPath: string
   /** Where the JSON API is served. */
   readonly path: string
   /** Serve the JSON API at all. */
@@ -133,7 +158,10 @@ export const DEFAULT_SLACK_HOSTS: readonly string[] = Object.freeze([
   'hooks.slack-gov.com',
 ])
 
-/** Teams Workflows webhook hosts (unverified; RFC-0038 §4.3 and open question 7). */
+/**
+ * Teams Workflows webhook hosts *(unverified)*: Microsoft's webhook page ("Create an Incoming
+ * Webhook", updated 2026-10-28, read 2026-12-29) doesn't name them; RFC-0038 §4.3, question 7.
+ */
 export const DEFAULT_TEAMS_HOSTS: readonly string[] = Object.freeze([
   '*.logic.azure.com',
   '*.api.powerplatform.com',
@@ -142,6 +170,25 @@ export const DEFAULT_TEAMS_HOSTS: readonly string[] = Object.freeze([
 /** A permission name with a dot (`notifications.manage`): the framework's `Permission` shape. */
 const PERMISSION = /^[A-Za-z][A-Za-z0-9_-]{0,63}\.[A-Za-z0-9_.:-]{1,63}$/
 const PATH = /^\/(?:[a-z0-9_-]+\/)*_[a-z0-9_-]+$/
+/** A label given as a catalog key of this package (`notification-channels.types.invoice-paid`). */
+const LABEL_KEY = /^notification-channels\.[a-z0-9][a-z0-9._-]{0,90}$/
+const UI_PATH = /^(?:\/[a-z0-9][a-z0-9-]*)+$/
+
+/** The screen's default path in the UI. */
+/**
+ * Is `prefix` a calling-code prefix (`+1`, `+44`, `+1268`)?
+ *
+ * @example
+ * isCallingCode('+91') // true
+ */
+export function isCallingCode(prefix: string): boolean {
+  return /^\+[1-9][0-9]{0,3}$/.test(prefix)
+}
+
+export const DEFAULT_UI_PATH = '/notification-preferences'
+
+/** The permission that shows the screen by default (RFC-0038 §7). */
+export const VIEW_PERMISSION = 'notification_channels.view' as Permission
 const DRIVER = /^[a-z][a-z0-9-]{0,31}$/
 const E164 = /^\+[1-9][0-9]{7,14}$/
 const ALPHA_SENDER = /^(?=.*[A-Za-z])[A-Za-z0-9 ]{1,11}$/
@@ -206,6 +253,12 @@ function allowAt(value: unknown): readonly string[] {
   return list
 }
 
+/** A daily cap: a whole number, or `null` for none. */
+function capAt(value: unknown, path: string, fallback: number): number | null {
+  if (value === null) return null
+  return wholeAt(value, path, 1, 10_000_000, fallback)
+}
+
 function rateLimitAt(value: unknown, path: string, fallback: RateLimit): RateLimit {
   if (value === undefined) return fallback
   const raw = objectAt(value, path, ['max', 'perSeconds'])
@@ -219,9 +272,9 @@ function hostsAt(value: unknown, path: string, fallback: readonly string[]): rea
   return listAt(
     value,
     path,
-    (host) => HOST_PATTERN.test(host),
+    isHostPattern,
     fallback,
-    'host names, *.domain patterns or "*"',
+    'host names, *. plus at least two labels (*.example.com), or "*" in local/testing',
   )
 }
 
@@ -252,9 +305,14 @@ function typesAt(value: unknown): Readonly<Record<string, TypeSettings>> {
       )
     const path = `preferences.types.${type}`
     const entry = objectAt(raw, path, ['label', 'channels', 'default', 'locked'])
-    const label = entry['label'] ?? type
-    if (!isCleanText(label, 100, false))
-      throw configError(`${path}.label must be plain text of at most 100 characters.`)
+    const configured = entry['label'] ?? type
+    if (!isCleanText(configured, 100, false))
+      throw configError(
+        `${path}.label must be plain text or a notification-channels.* catalog key, at most 100 characters.`,
+      )
+    const isKey = LABEL_KEY.test(configured)
+    const label = isKey ? type : configured
+    const labelKey = isKey ? configured : `notification-channels.types.${type}`
     const list =
       entry['channels'] === undefined || entry['channels'] === null
         ? null
@@ -268,6 +326,7 @@ function typesAt(value: unknown): Readonly<Record<string, TypeSettings>> {
     out[type] = Object.freeze({
       type,
       label,
+      labelKey,
       channels: list ?? null,
       default: boolAt(entry['default'], `${path}.default`, true),
       locked: boolAt(entry['locked'], `${path}.locked`, false),
@@ -328,7 +387,7 @@ export function checkTwilio(twilio: TwilioSettings, from: string | undefined): v
 /**
  * Validate the config value (`undefined`: every default).
  *
- * @throws NcError `nc_invalid_config` naming the setting
+ * @throws NcError `notification_channels_invalid_config` naming the setting
  * @example
  * const settings = resolveSettings(app.configRepository.get('notificationChannels'))
  */
@@ -343,6 +402,8 @@ export function resolveSettings(value: unknown): NcSettings {
     'preferences',
     'path',
     'routes',
+    'permissions',
+    'uiPath',
   ])
   const channels = listAt(
     raw['channels'],
@@ -362,6 +423,9 @@ export function resolveSettings(value: unknown): NcSettings {
     'rateLimit',
     'perRecipient',
     'allowedCountries',
+    'dailyMax',
+    'perTenantDailyMax',
+    'retryAfterWrite',
   ])
   const push = objectAt(raw['webPush'], 'webPush', [
     'publicKey',
@@ -371,15 +435,17 @@ export function resolveSettings(value: unknown): NcSettings {
     'ttlSeconds',
     'maxSubscriptions',
     'rateLimit',
+    'allowExternalUrls',
   ])
   const prefs = objectAt(raw['preferences'], 'preferences', [
     'notifiable',
     'quietHours',
     'urgentTypes',
     'permission',
-    'screenPermission',
+    'builtIns',
     'types',
   ])
+  const permissions = objectAt(raw['permissions'], 'permissions', ['view'])
 
   const driver = envAt(sms['driver'], 'sms.driver') ?? 'log'
   if (!DRIVER.test(driver))
@@ -405,6 +471,9 @@ export function resolveSettings(value: unknown): NcSettings {
   const quietHours = prefs['quietHours'] ?? 'defer'
   if (quietHours !== 'defer' && quietHours !== 'skip')
     throw configError('preferences.quietHours must be "defer" or "skip".')
+  const uiPath = raw['uiPath'] ?? DEFAULT_UI_PATH
+  if (typeof uiPath !== 'string' || !UI_PATH.test(uiPath) || uiPath.length > 100)
+    throw configError('uiPath must be a lowercase path such as /notification-preferences.')
   const path = raw['path'] ?? DEFAULT_PATH
   if (typeof path !== 'string' || !PATH.test(path) || path.length > 100)
     throw configError(
@@ -435,7 +504,7 @@ export function resolveSettings(value: unknown): NcSettings {
       allowedCountries: listAt(
         sms['allowedCountries'],
         'sms.allowedCountries',
-        (prefix) => /^\+[1-9][0-9]{0,3}$/.test(prefix),
+        isCallingCode,
         [],
         'calling-code prefixes such as +1 or +44',
       ),
@@ -443,6 +512,9 @@ export function resolveSettings(value: unknown): NcSettings {
         max: 5,
         perSeconds: 3600,
       }),
+      dailyMax: capAt(sms['dailyMax'], 'sms.dailyMax', 1_000),
+      perTenantDailyMax: capAt(sms['perTenantDailyMax'], 'sms.perTenantDailyMax', 200),
+      retryAfterWrite: boolAt(sms['retryAfterWrite'], 'sms.retryAfterWrite', false),
     }),
     webPush: Object.freeze({
       keys,
@@ -450,6 +522,7 @@ export function resolveSettings(value: unknown): NcSettings {
       ttlSeconds: wholeAt(push['ttlSeconds'], 'webPush.ttlSeconds', 0, 2_419_200, 86_400),
       maxSubscriptions: wholeAt(push['maxSubscriptions'], 'webPush.maxSubscriptions', 1, 50, 10),
       rateLimit: rateLimitAt(push['rateLimit'], 'webPush.rateLimit', { max: 600, perSeconds: 60 }),
+      allowExternalUrls: boolAt(push['allowExternalUrls'], 'webPush.allowExternalUrls', false),
     }),
     preferences: Object.freeze({
       notifiable,
@@ -462,14 +535,36 @@ export function resolveSettings(value: unknown): NcSettings {
         'notification types',
       ),
       permission: permissionAt(prefs['permission'], 'preferences.permission', null),
-      screenPermission: permissionAt(
-        prefs['screenPermission'],
-        'preferences.screenPermission',
-        'notification-channels.preferences',
-      ),
+      builtIns: boolAt(prefs['builtIns'], 'preferences.builtIns', false),
       types: typesAt(prefs['types']),
     }),
+    permissions: Object.freeze({
+      view: permissionAt(permissions['view'], 'permissions.view', VIEW_PERMISSION),
+    }),
+    uiPath,
     path,
     routes: boolAt(raw['routes'], 'routes', true),
   })
+}
+
+/**
+ * The rules that depend on `APP_ENV`, checked by the provider at boot: `*` alone in a host list
+ * (any public host) is for a local test receiver only, since a webhook or push endpoint from any
+ * user could then go anywhere on the internet.
+ *
+ * @throws NcError `notification_channels_invalid_config` naming the list
+ * @example
+ * checkForEnvironment(settings, app.environment)
+ */
+export function checkForEnvironment(settings: NcSettings, environment: string): void {
+  if (isLocalEnvironment(environment)) return
+  for (const [path, hosts] of [
+    ['slack.hosts', settings.slack.hosts],
+    ['teams.hosts', settings.teams.hosts],
+    ['webPush.hosts', settings.webPush.hosts],
+  ] as const)
+    if (hosts.includes('*'))
+      throw configError(
+        `${path} holds "*", which allows any host; it is accepted only when APP_ENV is local or testing. List the hosts you send to.`,
+      )
 }

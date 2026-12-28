@@ -2,7 +2,8 @@
  * The SMS channel: the notifiable's number (`routeNotificationForSms()`, E.164), the text from
  * `toSms()`, sent by the configured {@link SmsProvider}. Besides the channel limit, each number has
  * its own (`sms.perRecipient`, 5 an hour) across every tenant, counted under a keyed hash of the
- * number; `sms.allowedCountries` limits the calling codes texts may go to (a toll-fraud backstop).
+ * number; `sms.allowedCountries` limits the calling codes texts may go to, and `sms.dailyMax` /
+ * `sms.perTenantDailyMax` cap a day's texts (toll-fraud backstops).
  *
  * @module
  */
@@ -30,13 +31,13 @@ export function smsSpec(deps: ChannelDeps): ChannelSpec<string, CheckedSms> {
       if (raw === undefined) return undefined
       const phone = phoneRoute(raw)
       if (phone === undefined)
-        throw new ChannelDeliveryError('nc_invalid_route', 'sms', {
+        throw new ChannelDeliveryError('notification_channels_invalid_route', 'sms', {
           retryable: false,
           reason: 'not_e164',
         })
       const countries = deps.settings.sms.allowedCountries
       if (countries.length > 0 && !countries.some((prefix) => phone.startsWith(prefix)))
-        throw new ChannelDeliveryError('nc_invalid_route', 'sms', {
+        throw new ChannelDeliveryError('notification_channels_invalid_route', 'sms', {
           retryable: false,
           reason: 'country_not_allowed',
         })
@@ -50,8 +51,15 @@ export function smsSpec(deps: ChannelDeps): ChannelSpec<string, CheckedSms> {
       if (!checked.ok) throw invalidMessage('sms', checked.problems)
       return { content: checked.content, from: checked.from }
     },
+    routeKey: (to) => to,
     async deliver(to, message, delivery) {
       await deps.limiter.hitRecipient('sms', to, deps.settings.sms.perRecipient)
+      await deps.limiter.hitDaily(
+        'sms',
+        delivery.tenantId,
+        { app: deps.settings.sms.dailyMax, tenant: deps.settings.sms.perTenantDailyMax },
+        deps.now(),
+      )
       await deps
         .sms()
         .send(

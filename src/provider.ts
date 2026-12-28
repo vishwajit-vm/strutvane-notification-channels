@@ -16,11 +16,12 @@
  * @module
  */
 
-import { createHmac, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import type { ChannelFactoryContext } from '@strutvane/framework'
 import {
   type Application,
   type CacheStore,
+  KeyringToken,
   MemoryCacheStore,
   type NotificationChannel,
   NotificationChannelRegistryToken,
@@ -39,6 +40,7 @@ import {
   ScreenRegistryToken,
   systemClock,
 } from '@strutvane/framework/core'
+import { QueueManagerToken } from '@strutvane/framework/queue'
 import { type ChannelDeps, packageChannel } from './channels/pipeline.ts'
 import { smsSpec } from './channels/sms.ts'
 import { webPushSpec } from './channels/web-push.ts'
@@ -48,15 +50,16 @@ import { configError } from './errors.ts'
 import { isLocalEnvironment } from './hosts.ts'
 import { createHandlers, type NcHandlers } from './http/handlers.ts'
 import { Transport } from './http/transport.ts'
-import { MESSAGES_EN } from './messages.ts'
+import { MESSAGES_EN, typeLabels } from './messages.ts'
 import { CONFIG_KEY, LOG_MODULE, PACKAGE_NAME, type PackageChannel, TABLES } from './names.ts'
-import { Deferral } from './preferences/deferral.ts'
+import { Deferral, DeferralBudget, type DelayingQueues } from './preferences/deferral.ts'
 import { PreferenceGate } from './preferences/gate.ts'
 import { hasColumn, tableExists } from './preferences/orm.ts'
 import { PreferenceStore } from './preferences/store.ts'
 import { ChannelRateLimiter } from './rate-limit.ts'
 import { preferencesScreen } from './screen.ts'
-import { checkTwilio, type NcSettings, resolveSettings } from './settings.ts'
+import { SentLedger } from './sent.ts'
+import { checkForEnvironment, checkTwilio, type NcSettings, resolveSettings } from './settings.ts'
 import { LogSmsProvider } from './sms/log-provider.ts'
 import type { SmsProvider } from './sms/provider.ts'
 import { TwilioSmsProvider } from './sms/twilio-provider.ts'
@@ -88,6 +91,7 @@ export class NotificationChannelsServiceProvider extends ServiceProvider {
   #settings: NcSettings | undefined
   #deps: ChannelDeps | undefined
   #sms: SmsProvider | undefined
+  #secrets: readonly Uint8Array[] | undefined
 
   /** The resolved settings (after `register()`). */
   get settings(): NcSettings | undefined {
@@ -170,7 +174,7 @@ export class NotificationChannelsServiceProvider extends ServiceProvider {
       )
     }
 
-    app.addMessages(MESSAGES_EN)
+    app.addMessages(MESSAGES_EN, typeLabels(settings))
     app.addCommand(
       testCommand({
         settings: () => settings,
@@ -184,6 +188,8 @@ export class NotificationChannelsServiceProvider extends ServiceProvider {
   override boot(app: Application): void {
     const settings = this.#settings ?? resolveSettings(undefined)
     const logger = app.make(LoggerToken).child({ module: LOG_MODULE })
+    checkForEnvironment(settings, app.environment)
+    this.#secrets ??= rateSecrets(app)
     if (settings.channels.includes('sms') && !app.container.has(SmsProviderToken)) {
       const driver = settings.sms.driver
       if (driver === 'log') {
@@ -191,14 +197,19 @@ export class NotificationChannelsServiceProvider extends ServiceProvider {
           throw configError(
             'SMS_DRIVER is log in production, so no text would ever be sent. Set SMS_DRIVER=twilio (or bind SmsProviderToken), or set sms.allowLogInProduction to true on purpose.',
           )
-      } else if (driver === 'twilio') checkTwilio(settings.sms.twilio, settings.sms.from)
-      else
+      } else if (driver === 'twilio') {
+        checkTwilio(settings.sms.twilio, settings.sms.from)
+        if (app.environment === 'production' && settings.sms.allowedCountries.length === 0)
+          logger.warn('notification-channels: SMS may go to any country', {
+            hint: "List the calling codes you text in sms.allowedCountries (for example ['+1']): a toll-fraud backstop.",
+          })
+      } else
         throw configError(
           `SMS_DRIVER is "${driver}", which this package doesn't ship. Use log or twilio, or bind your provider to SmsProviderToken in a service provider.`,
         )
     }
     if (app.container.has(ScreenRegistryToken)) {
-      const registration = preferencesScreen(settings)
+      const registration = preferencesScreen(settings, tenancyOn(app))
       if (registration !== undefined)
         app.make(ScreenRegistryToken).for(PACKAGE_NAME).add(registration)
     }
@@ -207,6 +218,10 @@ export class NotificationChannelsServiceProvider extends ServiceProvider {
       throw configError(
         `NcFetcherToken is bound while APP_ENV is ${app.environment}. It replaces the SSRF guard and is for tests only (local, testing); remove the binding.`,
       )
+    if (!local && perProcessLimits(app))
+      logger.warn('notification-channels: rate limits are counted per process', {
+        hint: 'The cache store is memory, so each worker counts alone. Use a shared cache (database or Redis) in config/cache.ts.',
+      })
     const missing = TABLES.filter((table) => !tableExists(table))
     if (tenancyOn(app)) {
       // A table migrated before tenancy was turned on has no tenant column, and the ORM would then
@@ -246,31 +261,50 @@ export class NotificationChannelsServiceProvider extends ServiceProvider {
         : {}),
     })
     const now = (): number => context.clock.now()
+    this.#secrets ??= rateSecrets(app)
+    const secrets = this.#secrets
+    const [current = randomBytes(32)] = secrets
+    const limiter = new ChannelRateLimiter(() => rateStore(container), current)
+    const appUrl: unknown = app.configRepository.has('app.url')
+      ? app.configRepository.get('app.url')
+      : undefined
     this.#deps = {
       settings,
       transport,
-      limiter: new ChannelRateLimiter(() => rateStore(container), rateSecret(app)),
+      limiter,
       gate,
-      deferral: new Deferral(
-        (): NotificationQueue | undefined =>
+      deferral: new Deferral({
+        queue: (): NotificationQueue | undefined =>
           container.has(NotificationQueueToken)
             ? container.make(NotificationQueueToken)
             : undefined,
-        (): NotificationManager => app.make(NotificationManagerToken),
+        manager: (): NotificationManager => app.make(NotificationManagerToken),
+        queues: () => delayingQueues(container),
         now,
-      ),
+        budget: new DeferralBudget(
+          () => rateStore(container),
+          (value) => limiter.subject(value),
+        ),
+      }),
+      ledger: new SentLedger(() => rateStore(container), secrets),
       store,
       sms: () => {
         this.#sms ??= container.has(SmsProviderToken)
           ? container.make(SmsProviderToken)
           : settings.sms.driver === 'twilio'
-            ? new TwilioSmsProvider(settings.sms.twilio, transport)
+            ? new TwilioSmsProvider(
+                settings.sms.twilio,
+                transport,
+                undefined,
+                settings.sms.retryAfterWrite,
+              )
             : new LogSmsProvider(logger)
         return this.#sms
       },
       logger,
       now,
       environment: context.environment,
+      appUrl: typeof appUrl === 'string' && appUrl !== '' ? appUrl : undefined,
     }
     return this.#deps
   }
@@ -308,18 +342,60 @@ function rateStore(container: Container): CacheStore {
   return store
 }
 
-/** Does the app use tenancy (`config/tenancy.ts` saying `enabled: true`)? */
 /**
- * The key the recipient hash is made with: derived from the app key, so every worker counts a
- * number under the same key and the key itself never reaches the cache. Without an app key (only
- * possible outside a real app) a random one per process.
+ * The keys the recipient, deferral and sent-pair hashes are made with, current first: the keyring's
+ * subkeys for `notification-channels.rate-limit`, so every worker hashes a number the same way and
+ * no app key reaches the cache. Counters use the current key only (a rotation starts the windows
+ * again); the sent record is also read under the earlier ones. Without a keyring (only a bare
+ * kernel) boot fails, except in `testing`, where a random key per process is enough.
  */
-function rateSecret(app: Application): Uint8Array {
-  const repository = app.configRepository
-  const key: unknown = repository.has('app.key') ? repository.get('app.key') : undefined
-  if (typeof key !== 'string' || key === '') return randomBytes(32)
-  return createHmac('sha256', key).update('notification-channels:rate-limit').digest()
+function rateSecrets(app: Application): readonly Uint8Array[] {
+  if (app.container.has(KeyringToken)) {
+    const keys = app.make(KeyringToken).deriveAll('notification-channels.rate-limit')
+    if (keys.length > 0) return keys
+  }
+  if (app.environment === 'testing') return [randomBytes(32)]
+  throw configError(
+    "No app keyring is bound, so phone numbers can't be counted under a keyed hash. Set APP_KEY (node strut key:generate).",
+  )
 }
+
+/** The queue connections as a deferral sees them, or `undefined` without a queue manager. */
+function delayingQueues(container: Container): DelayingQueues | undefined {
+  if (!container.has(QueueManagerToken)) return undefined
+  const manager = container.make(QueueManagerToken)
+  return {
+    defaultConnection: manager.defaultConnection,
+    keepsDelayedJobs(name: string): boolean {
+      try {
+        // The sync connection has no driver: it runs a job at dispatch and can't delay it.
+        return manager.connection(name).driver !== undefined
+      } catch {
+        return false
+      }
+    },
+  }
+}
+
+/**
+ * Are the rate limits counted per process? The rate-limit store is the app's default cache store,
+ * or memory when there is none; a memory store is per process (RFC-0038 §11 gap 12: the framework
+ * can't say which store it bound, so this reads the cache config).
+ */
+function perProcessLimits(app: Application): boolean {
+  const repository = app.configRepository
+  const cache: unknown = repository.has('cache') ? repository.get('cache') : undefined
+  if (typeof cache !== 'object' || cache === null) return true
+  const { default: name = 'memory', stores } = cache as {
+    readonly default?: unknown
+    readonly stores?: Readonly<Record<string, { readonly driver?: unknown } | undefined>>
+  }
+  if (typeof name !== 'string') return true
+  const driver = stores?.[name]?.driver ?? (name === 'memory' ? 'memory' : undefined)
+  return driver === 'memory'
+}
+
+/** Does the app use tenancy (`config/tenancy.ts` saying `enabled: true`)? */
 
 /** The tenant column from `config/tenancy.ts` (`tenant_id` unless set). */
 function tenantColumn(app: Application): string {

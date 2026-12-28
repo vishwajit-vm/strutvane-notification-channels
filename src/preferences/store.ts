@@ -145,29 +145,31 @@ export class PreferenceStore {
    */
   async setPreferences(subject: Subject, choices: readonly PreferenceChoice[]): Promise<void> {
     const model = this.#preferences()
-    await model.transaction(async () => {
-      for (const choice of choices) {
-        const existing = await model
-          .query()
-          .where('notifiable_type', subject.type)
-          .where('notifiable_id', subject.id)
-          .where('notification_type', choice.type)
-          .where('channel', choice.channel)
-          .first()
-        if (existing === undefined) {
-          await model.forceCreate({
-            notifiable_type: subject.type,
-            notifiable_id: subject.id,
-            notification_type: choice.type,
-            channel: choice.channel,
-            enabled: choice.enabled,
-          })
-        } else if (truthy(existing['enabled']) !== choice.enabled) {
-          Object.assign(existing, { enabled: choice.enabled })
-          await existing.save()
+    await onceMore(() =>
+      model.transaction(async () => {
+        for (const choice of choices) {
+          const existing = await model
+            .query()
+            .where('notifiable_type', subject.type)
+            .where('notifiable_id', subject.id)
+            .where('notification_type', choice.type)
+            .where('channel', choice.channel)
+            .first()
+          if (existing === undefined) {
+            await model.forceCreate({
+              notifiable_type: subject.type,
+              notifiable_id: subject.id,
+              notification_type: choice.type,
+              channel: choice.channel,
+              enabled: choice.enabled,
+            })
+          } else if (truthy(existing['enabled']) !== choice.enabled) {
+            Object.assign(existing, { enabled: choice.enabled })
+            await existing.save()
+          }
         }
-      }
-    })
+      }),
+    )
   }
 
   /**
@@ -248,19 +250,21 @@ export class PreferenceStore {
   async setQuietHours(subject: Subject, window: QuietHours): Promise<void> {
     const model = this.#quiet()
     const values = { starts_at: window.start, ends_at: window.end, timezone: window.timezone }
-    await model.transaction(async () => {
-      const existing = await this.#quietRow(subject)
-      if (existing === undefined)
-        await model.forceCreate({
-          notifiable_type: subject.type,
-          notifiable_id: subject.id,
-          ...values,
-        })
-      else {
-        Object.assign(existing, values)
-        await existing.save()
-      }
-    })
+    await onceMore(() =>
+      model.transaction(async () => {
+        const existing = await this.#quietRow(subject)
+        if (existing === undefined)
+          await model.forceCreate({
+            notifiable_type: subject.type,
+            notifiable_id: subject.id,
+            ...values,
+          })
+        else {
+          Object.assign(existing, values)
+          await existing.save()
+        }
+      }),
+    )
   }
 
   /**
@@ -317,13 +321,18 @@ export class PreferenceStore {
   }
 
   #subscriptionRows(subject: Subject): Promise<Row[]> {
-    return this.#push()
-      .query()
-      .where('notifiable_type', subject.type)
-      .where('notifiable_id', subject.id)
-      .orderBy('id', 'asc')
-      .limit(100)
-      .get()
+    return (
+      this.#push()
+        .query()
+        .where('notifiable_type', subject.type)
+        .where('notifiable_id', subject.id)
+        // Oldest first, so the subscription evicted beyond the limit is the oldest one (an id may
+        // not follow creation order on every engine).
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .limit(100)
+        .get()
+    )
   }
 
   /**
@@ -357,13 +366,8 @@ export class PreferenceStore {
         const created = await model.forceCreate({ ...values, endpoint_hash: hash })
         return idOf(created)
       })
-    try {
-      return await attempt()
-    } catch (error) {
-      // Two requests saved the same endpoint at once: the loser updates the winner's row.
-      if (!isUniqueViolation(error)) throw error
-      return attempt()
-    }
+    // Two requests saved the same endpoint at once: the loser updates the winner's row.
+    return onceMore(attempt)
   }
 
   /**
@@ -422,5 +426,20 @@ export class PreferenceStore {
     if (row === undefined) return
     Object.assign(row, { last_used_at: at.toISOString() })
     await row.save()
+  }
+}
+
+/**
+ * Run a read-then-write transaction, and once more when it lost a race on a unique index (two
+ * requests created the same row at once): the second run reads the winner's row and updates it.
+ * The failed transaction is rolled back first (on PostgreSQL a violation aborts the transaction,
+ * so the retry is a new one, or a new savepoint inside the caller's).
+ */
+async function onceMore<T>(attempt: () => Promise<T>): Promise<T> {
+  try {
+    return await attempt()
+  } catch (error) {
+    if (!isUniqueViolation(error)) throw error
+    return attempt()
   }
 }

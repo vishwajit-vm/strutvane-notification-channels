@@ -6,7 +6,7 @@ import { describe, expectTypeOf, it } from 'vitest'
 import {
   ChannelDeliveryError,
   NcError,
-  type NcErrorCode,
+  type NotificationChannelsErrorCode,
   type PackageChannel,
   type PushUrgency,
   SmsMessage,
@@ -18,10 +18,10 @@ import {
 describe('public types', () => {
   it('error codes are a closed union', () => {
     // @ts-expect-error: not an error code
-    const bad = new NcError('nc_whatever')
-    expectTypeOf(bad.code).toEqualTypeOf<NcErrorCode>()
+    const bad = new NcError('notification_channels_whatever')
+    expectTypeOf(bad.code).toEqualTypeOf<NotificationChannelsErrorCode>()
     // @ts-expect-error: retryable is required, so every thrower decides it
-    const missing = new ChannelDeliveryError('nc_timeout', 'sms', {})
+    const missing = new ChannelDeliveryError('notification_channels_timeout', 'sms', {})
     expectTypeOf(missing.retryable).toEqualTypeOf<boolean>()
   })
 

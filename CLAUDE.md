@@ -8,7 +8,7 @@ Project memory for Claude Code in this repository. Keep it short, accurate and c
 
 ## What this repo is
 
-Slack, Microsoft Teams, SMS and web push channels for the framework's notifications, plus a per-user preference centre (opt-in/out per notification type and channel, quiet hours). An **add-on**: depends only on `@strutvane/framework` (peer + dev, `^0.5.0`; dev pinned to 0.5.8) through its public subpaths, never on another add-on. Design: hub RFC-0038 (`docs/rfcs/0038-notification-channels.md`, draft hub#95).
+Slack, Microsoft Teams, SMS and web push channels for the framework's notifications, plus a per-user preference centre (opt-in/out per notification type and channel, quiet hours). An **add-on**: depends only on `@strutvane/framework` (peer + dev, `^0.5.0`; dev pinned to 0.5.8) through its public subpaths, never on another add-on. Design: hub RFC-0038 (`docs/rfcs/0038-notification-channels.md`, accepted, hub#95).
 
 ## Status
 
@@ -22,7 +22,8 @@ Slack, Microsoft Teams, SMS and web push channels for the framework's notificati
 - `src/allow.ts`: the rules for `http.allow` (CIDR floors, no metadata overlap, exact hosts).
 - `src/channels/`: `pipeline.ts` (gate → route → message → rate limit → deliver), one spec per channel.
 - `src/messages/`: the builders apps return from `toSlack/Teams/Sms/WebPush()`.
-- `src/http/`: `transport.ts` (safeFetch, retries), `handlers.ts` + `input.ts` (preference API).
+- `src/http/`: `transport.ts` (safeFetch, retries), `resolver.ts` (c-ares lookup, extra refused addresses), `handlers.ts` + `input.ts` (preference API).
+- `src/sent.ts`: the sent-pair record that skips redeliveries; `src/rate-limit.ts`: channel, recipient and daily limits.
 - `src/preferences/`: store (ORM), precedence (`resolve.ts`), quiet hours, gate, deferral, `respectsPreferences`.
 - `src/push/`: VAPID keys and RFC 8291 encryption.
 - `src/sms/`: `SmsProvider`, log and Twilio drivers.
@@ -31,6 +32,6 @@ Slack, Microsoft Teams, SMS and web push channels for the framework's notificati
 
 ## Boundaries (non-negotiable)
 
-- Connections used: container tokens (`NotificationChannelRegistryToken`, `NotificationQueueToken`, `NotificationManagerToken`, `RateLimitStoreToken`, `ScreenRegistryToken`, `LoggerToken`, `ClockToken`, `PermissionProviderToken`; its own tokens), HTTP routes (`app.addRoutes`), console commands, the installer, the manifest (screen).
+- Connections used: container tokens (`NotificationChannelRegistryToken`, `NotificationQueueToken`, `NotificationManagerToken`, `QueueManagerToken`, `KeyringToken`, `RateLimitStoreToken`, `ScreenRegistryToken`, `LoggerToken`, `ClockToken`, `PermissionProviderToken`; its own tokens), HTTP routes (`app.addRoutes`), console commands, the installer, the manifest (screen).
 - Every outgoing request goes through the framework's `safeFetch` (`maxRedirects: 0`) after the channel's host allow-list.
 - Never log message bodies, webhook URLs (host at most), phone numbers in full or push endpoints.

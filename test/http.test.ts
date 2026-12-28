@@ -52,7 +52,7 @@ describe('preferences API', () => {
     ] as const) {
       const { status, body } = await t.json(method, `${BASE}${path}`)
       expect(status, `${method} ${path}`).toBe(401)
-      expect(body['code']).toBe('nc_unauthenticated')
+      expect(body['code']).toBe('notification_channels_unauthenticated')
     }
   })
 
@@ -67,6 +67,7 @@ describe('preferences API', () => {
       {
         type: 'invoice-paid',
         label: 'Invoice paid',
+        labelKey: 'notification-channels.types.invoice-paid',
         channels: ['mail', 'slack', 'sms'],
         default: true,
         locked: false,
@@ -74,6 +75,7 @@ describe('preferences API', () => {
       {
         type: 'security-alert',
         label: 'Security alerts',
+        labelKey: 'notification-channels.types.security-alert',
         channels: ['mail', 'database', 'broadcast', 'slack', 'teams', 'sms'],
         default: true,
         locked: true,
@@ -81,6 +83,7 @@ describe('preferences API', () => {
       {
         type: 'digest',
         label: 'Weekly digest',
+        labelKey: 'notification-channels.types.digest',
         channels: ['mail', 'database', 'broadcast', 'slack', 'teams', 'sms'],
         default: false,
         locked: false,
@@ -149,17 +152,17 @@ describe('preferences API', () => {
       },
     })
     expect(status).toBe(422)
-    expect(body['code']).toBe('nc_validation_failed')
+    expect(body['code']).toBe('notification_channels_validation_failed')
     const codes = (body['issues'] as { code: string; field: string }[]).map(
       (i) => `${i.field}:${i.code}`,
     )
     expect(codes).toEqual([
       ':unknown_key',
-      'preferences.0.type:unknown_type',
-      'preferences.1.channel:unknown_channel',
+      'preferences.0.type:not_listed',
+      'preferences.1.channel:channel_not_allowed',
       'preferences.2.type:locked',
       'preferences.3.enabled:invalid_type',
-      'preferences.4.channel:unknown_channel',
+      'preferences.4.channel:channel_not_allowed',
       'preferences.6:duplicate',
       'preferences.7:invalid_type',
       'preferences.8.extra:unknown_key',
@@ -181,7 +184,7 @@ describe('preferences API', () => {
       actor: alice,
       body: { preferences: many },
     })
-    expect((res.body['issues'] as { code: string }[])[0]?.code).toBe('too_many')
+    expect((res.body['issues'] as { code: string }[])[0]?.code).toBe('too_many_items')
     const malformed = await t.call('PUT', `${BASE}/preferences`, { actor: alice, raw: '{"x":' })
     expect(malformed.status).toBe(400)
   })
@@ -200,7 +203,7 @@ describe('preferences API', () => {
     ]) {
       const { status, body } = await t.json('GET', `${BASE}${query}`, { actor: alice })
       expect(status, query).toBe(400)
-      expect(body['code']).toBe('nc_invalid_query')
+      expect(body['code']).toBe('notification_channels_invalid_query')
     }
     for (const query of [
       '?type=x',
@@ -308,7 +311,7 @@ describe('push subscriptions API', () => {
     ]) {
       const res = await t.json('DELETE', `${BASE}${path}`, { actor: bob })
       expect(res.status, path).toBe(404)
-      expect(res.body['code']).toBe('nc_not_found')
+      expect(res.body['code']).toBe('notification_channels_not_found')
     }
     expect(
       (await t.call('DELETE', `${BASE}/push-subscriptions/${id}`, { actor: alice })).status,
@@ -400,7 +403,7 @@ describe('access rules', () => {
     })
     const outside = await t.json('GET', `${BASE}/preferences`, { actor: actor('1') })
     expect(outside.status).toBe(403)
-    expect(outside.body['code']).toBe('nc_tenant_required')
+    expect(outside.body['code']).toBe('notification_channels_tenant_required')
     const inA = actor('1', TENANT_A)
     await t.json('PUT', `${BASE}/preferences`, {
       actor: inA,
@@ -428,7 +431,7 @@ describe('access rules', () => {
     expect((await t.json('GET', `${BASE}/preferences`, { actor: actor('1') })).status).toBe(200)
     const denied = await t.json('GET', `${BASE}/preferences`, { actor: actor('2') })
     expect(denied.status).toBe(403)
-    expect(denied.body['code']).toBe('nc_forbidden')
+    expect(denied.body['code']).toBe('notification_channels_forbidden')
   })
 
   it('denies everyone when a permission is required but no provider is bound', async () => {
@@ -445,7 +448,7 @@ describe('access rules', () => {
       last = (await t.call('PUT', `${BASE}/quiet-hours`, { actor: alice, body: window })).status
     expect(last).toBe(429)
     const limited = await t.json('PUT', `${BASE}/quiet-hours`, { actor: alice, body: window })
-    expect(limited.body['code']).toBe('nc_rate_limited')
+    expect(limited.body['code']).toBe('notification_channels_rate_limited')
     // Reads and other users are not affected.
     expect((await t.call('GET', `${BASE}/quiet-hours`, { actor: alice })).status).toBe(200)
     expect(
@@ -457,7 +460,7 @@ describe('access rules', () => {
     const t = await ncApp({ tables: false })
     const res = await t.json('GET', `${BASE}/preferences`, { actor: actor('1') })
     expect(res.status).toBe(503)
-    expect(res.body['code']).toBe('nc_unavailable')
+    expect(res.body['code']).toBe('notification_channels_unavailable')
     expect(JSON.stringify(res.body)).not.toMatch(/notification_preferences|SQL|no such/i)
     expect(t.logger.dump()).toContain('notification-channels: a request failed')
   })

@@ -241,6 +241,8 @@ export interface NcAppOptions {
   readonly providers?: readonly AnyProvider[]
   /** Called before boot, to bind test doubles. */
   readonly before?: (app: Application) => void
+  /** More config files by key (for example `queue`, `cache`). */
+  readonly config?: Readonly<Record<string, Readonly<Record<string, unknown>>>>
 }
 
 /** What {@link ncApp} returns. */
@@ -338,6 +340,12 @@ export async function ncApp(options: NcAppOptions = {}): Promise<NcApp> {
       })),
       tenancy: defineConfig(() => ({ enabled: tenancy, column: 'tenant_id' })),
       ...(settings === null ? {} : { notificationChannels: defineConfig(() => settings) }),
+      ...Object.fromEntries(
+        Object.entries(options.config ?? {}).map(([key, value]) => [
+          key,
+          defineConfig(() => value),
+        ]),
+      ),
     })
     .withProviders([
       NotificationChannelsServiceProvider,

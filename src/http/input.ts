@@ -1,6 +1,6 @@
 /**
  * The strict parsers for the API's query strings and bodies. Every parameter and field has one
- * documented shape; anything else is a `400 nc_invalid_query` or a `422 nc_validation_failed`
+ * documented shape; anything else is a `400 notification_channels_invalid_query` or a `422 notification_channels_validation_failed`
  * listing every issue at once. Unknown fields are refused (a typo must not silently do nothing),
  * and an unknown key is reported without its text, so nothing a caller sent is echoed back.
  *
@@ -40,13 +40,13 @@ function unknownKeys(
 }
 
 function bad(message: string): never {
-  throw new NcError('nc_invalid_query', { message })
+  throw new NcError('notification_channels_invalid_query', { message })
 }
 
 /**
  * Read the parameters of a query, each at most once, refusing any other.
  *
- * @throws NcError `nc_invalid_query`
+ * @throws NcError `notification_channels_invalid_query`
  * @example
  * single(new URLSearchParams('limit=10'), ['limit']).get('limit') // '10'
  */
@@ -68,7 +68,7 @@ export function single(params: URLSearchParams, allowed: readonly string[]): Map
 /**
  * Refuse any query string.
  *
- * @throws NcError `nc_invalid_query`
+ * @throws NcError `notification_channels_invalid_query`
  * @example
  * parseNoQuery(new URLSearchParams(''))
  */
@@ -83,7 +83,7 @@ export const MAX_CHANGE_OFFSET = 10_000
  * `?limit=` (1–100, default 50) and `?cursor=` (the `nextCursor` of the previous page) for the
  * change list.
  *
- * @throws NcError `nc_invalid_query`
+ * @throws NcError `notification_channels_invalid_query`
  * @example
  * parsePage(new URLSearchParams('limit=20')) // { limit: 20, offset: 0 }
  */
@@ -110,7 +110,7 @@ export function parsePage(params: URLSearchParams): {
 /**
  * `DELETE <path>/preferences?type=&channel=`: both (one choice), or neither (every choice).
  *
- * @throws NcError `nc_invalid_query`
+ * @throws NcError `notification_channels_invalid_query`
  * @example
  * parseClearQuery(new URLSearchParams('type=invoice-paid&channel=sms')) // [{ type: 'invoice-paid', channel: 'sms' }]
  */
@@ -142,7 +142,7 @@ export function offeredChannels(settings: NcSettings): readonly string[] {
  * configured type or `*`; `channel` is one the type offers or `*`; a locked type can't be turned
  * off.
  *
- * @throws NcError `nc_validation_failed`
+ * @throws NcError `notification_channels_validation_failed`
  * @example
  * checkPreferencesBody({ preferences: [{ type: '*', channel: 'sms', enabled: false }] }, settings)
  */
@@ -159,7 +159,7 @@ export function checkPreferencesBody(body: unknown, settings: NcSettings): Prefe
   }
   if (list.length === 0) issues.push(issue(['preferences'], 'required', {}, 'preferences'))
   if (list.length > MAX_CHOICES) {
-    issues.push(issue(['preferences'], 'too_many', { max: MAX_CHOICES }))
+    issues.push(issue(['preferences'], 'too_many_items', { max: MAX_CHOICES }))
     throw invalid(issues)
   }
   const types = settings.preferences.types
@@ -181,7 +181,7 @@ export function checkPreferencesBody(body: unknown, settings: NcSettings): Prefe
       )
       ok = false
     } else if (type !== ANY && !Object.hasOwn(types, type)) {
-      issues.push(issue([...path, 'type'], 'unknown_type'))
+      issues.push(issue([...path, 'type'], 'not_listed'))
       ok = false
     }
     if (typeof channel !== 'string') {
@@ -216,7 +216,7 @@ export function checkPreferencesBody(body: unknown, settings: NcSettings): Prefe
     const typeSettings = type === ANY ? undefined : types[type]
     const allowed = typeSettings?.channels ?? channels
     if (channel !== ANY && !(allowed.includes(channel) && channels.includes(channel))) {
-      issues.push(issue([...path, 'channel'], 'unknown_channel'))
+      issues.push(issue([...path, 'channel'], 'channel_not_allowed'))
       return
     }
     if (typeSettings?.locked === true) {
@@ -238,7 +238,7 @@ export function checkPreferencesBody(body: unknown, settings: NcSettings): Prefe
 /**
  * Check `PUT <path>/quiet-hours`: `{ start: 'HH:MM', end: 'HH:MM', timezone: 'Area/City' }`.
  *
- * @throws NcError `nc_validation_failed`
+ * @throws NcError `notification_channels_validation_failed`
  * @example
  * checkQuietHoursBody({ start: '22:00', end: '07:00', timezone: 'Europe/Berlin' })
  */
@@ -267,7 +267,7 @@ export function checkQuietHoursBody(body: unknown): QuietHours {
  * expirationTime?, keys: { p256dh, auth } }`). The endpoint must be an https URL of an allowed
  * push service; the keys a P-256 point on the curve and a 16-byte secret.
  *
- * @throws NcError `nc_validation_failed`
+ * @throws NcError `notification_channels_validation_failed`
  * @example
  * checkSubscriptionBody(subscription.toJSON(), settings, 'production')
  */
@@ -332,7 +332,7 @@ export function checkSubscriptionBody(
  * normalised the way a saved one is (so its hash matches). The host list is not checked: a
  * browser must be able to drop a subscription to a push service the app no longer allows.
  *
- * @throws NcError `nc_validation_failed`
+ * @throws NcError `notification_channels_validation_failed`
  * @example
  * checkForgetBody({ endpoint: subscription.endpoint }) // 'https://fcm.googleapis.com/…'
  */

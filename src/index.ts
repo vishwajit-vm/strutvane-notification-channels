@@ -20,7 +20,7 @@ export {
   isDeliveryError,
   isNcError,
   NcError,
-  type NcErrorCode,
+  type NotificationChannelsErrorCode,
   PROBLEMS,
 } from './errors.ts'
 export { checkOutboundUrl, hostAllowed, isSafeLink } from './hosts.ts'

@@ -16,9 +16,9 @@
  * route takes a user id, so there is nothing to enumerate or swap. Someone else's subscription id
  * answers the same 404 as one that doesn't exist.
  *
- * **Checks, in order:** signed in (401), a team when tenancy is on (403 `nc_tenant_required`),
+ * **Checks, in order:** signed in (401), a team when tenancy is on (403 `notification_channels_tenant_required`),
  * the optional `preferences.permission` (403), the write rate limit (429), then the request.
- * A database failure is a 503 (`nc_unavailable`), logged by error name and code only.
+ * A database failure is a 503 (`notification_channels_unavailable`), logged by error name and code only.
  *
  * @module
  */
@@ -103,37 +103,38 @@ export function createHandlers(options: HandlerOptions): NcHandlers {
   ): Promise<Response> => {
     try {
       const user: AuthUser | null = ctx.user
-      if (user === null) return problem('nc_unauthenticated')
-      if (options.tenancy && currentTenant() === undefined) return problem('nc_tenant_required')
+      if (user === null) return problem('notification_channels_unauthenticated')
+      if (options.tenancy && currentTenant() === undefined)
+        return problem('notification_channels_tenant_required')
       if (prefs.permission !== null) {
         const permissions = options.permissions()
         if (
           permissions === undefined ||
           (await permissions.can(user, prefs.permission)).allowed !== true
         )
-          return problem('nc_forbidden')
+          return problem('notification_channels_forbidden')
       }
       const subject: Subject = { type: prefs.notifiable, id: String(user.id) }
       if (write) {
         const key = `notification-channels:api:${currentTenant() ?? '_'}:${subject.type}:${subject.id}`
         if ((await options.rateStore().increment(key, 1, 60)) > WRITES_PER_MINUTE)
-          return problem('nc_rate_limited')
+          return problem('notification_channels_rate_limited')
       }
       return await work(subject)
     } catch (error) {
       if (isNcError(error)) return problemFrom(error)
-      if (isTenantRequired(error)) return problem('nc_tenant_required')
+      if (isTenantRequired(error)) return problem('notification_channels_tenant_required')
       if (isRequestError(error)) throw error
       options.logger.warn('notification-channels: a request failed', {
         error: error instanceof Error ? error.name : typeof error,
         code: errorCode(error),
       })
-      return problem('nc_unavailable')
+      return problem('notification_channels_unavailable')
     }
   }
 
   const needPush = (): void => {
-    if (!pushOn) throw new NcError('nc_not_found')
+    if (!pushOn) throw new NcError('notification_channels_not_found')
   }
 
   return {
@@ -147,6 +148,7 @@ export function createHandlers(options: HandlerOptions): NcHandlers {
             types: Object.values(prefs.types).map((type) => ({
               type: type.type,
               label: type.label,
+              labelKey: type.labelKey,
               channels: type.channels ?? offeredChannels(settings),
               default: type.default,
               locked: type.locked,
@@ -251,7 +253,7 @@ export function createHandlers(options: HandlerOptions): NcHandlers {
           parseNoQuery(ctx.query)
           const id = subscriptionId(ctx.param('id'))
           if (id === undefined || !(await store.unsubscribe(subject, id)))
-            return problem('nc_not_found')
+            return problem('notification_channels_not_found')
           return json(204, null)
         },
         true,

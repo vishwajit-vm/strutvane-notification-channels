@@ -62,9 +62,11 @@ export const ENV_VARS: readonly {
  * The config file's source.
  *
  * @example
- * await fs.write(CONFIG_PATH, CONFIG_SOURCE)
+ * await fs.write(CONFIG_PATH, configSource(['+91']))
  */
-export const CONFIG_SOURCE: string = `// Notification channels (@strutvane/notification-channels): Slack, Microsoft Teams, SMS and web push
+export function configSource(allowedCountries: readonly string[]): string {
+  const countries = allowedCountries.map((code) => `'${code}'`).join(', ')
+  return `// Notification channels (@strutvane/notification-channels): Slack, Microsoft Teams, SMS and web push
 // for your notifications, and a preference centre (per type and channel, quiet hours).
 // Every value has a safe default; delete what you don't change. Secrets come from .env only.
 import { defineConfig } from '@strutvane/framework'
@@ -103,8 +105,13 @@ export default defineConfig((env) => ({
     rateLimit: { max: 60, perSeconds: 60 },
     /** Texts one number may get, across every team. */
     perRecipient: { max: 5, perSeconds: 3600 },
-    /** Calling codes texts may go to, for example ['+1', '+44']; empty: any country. */
-    allowedCountries: [],
+    /** Calling codes texts may go to, for example ['+1', '+44']; empty: any country (not advised). */
+    allowedCountries: [${countries}],
+    /** Texts the whole app may send in a UTC day, and one team; null: no cap. */
+    dailyMax: 1_000,
+    perTenantDailyMax: 200,
+    /** Retry a send that timed out after the request went out? false: never risk a second text. */
+    retryAfterWrite: false,
   },
   webPush: {
     publicKey: env.optional('VAPID_PUBLIC_KEY'),
@@ -114,6 +121,8 @@ export default defineConfig((env) => ({
     ttlSeconds: 86_400,
     /** Browsers one user may subscribe (the oldest is dropped beyond this). */
     maxSubscriptions: 10,
+    /** Let a push link outside your app (APP_URL)? Off: only app paths and APP_URL links. */
+    allowExternalUrls: false,
   },
   preferences: {
     /** The notifiable type of your users. */
@@ -124,8 +133,8 @@ export default defineConfig((env) => ({
     urgentTypes: [],
     /** A permission the preferences API needs besides being signed in; null: none. */
     permission: null,
-    /** The permission that shows the "Notification preferences" screen; null: no screen. */
-    screenPermission: 'notification-channels.preferences',
+    /** Govern mail and the bell too, once the framework has a delivery hook (until then use respectsPreferences()). */
+    builtIns: true,
     /**
      * The types users can switch, for example:
      *   'invoice-paid': { label: 'Invoice paid', channels: ['mail', 'slack', 'sms'] },
@@ -133,10 +142,15 @@ export default defineConfig((env) => ({
      */
     types: {},
   },
+  /** The permission that shows the "Notification preferences" screen (grant it to roles); null: no screen. */
+  permissions: { view: 'notification_channels.view' },
+  /** The screen's path in the admin UI. */
+  uiPath: '/notification-preferences',
   /** Where the JSON API is served (its last segment starts with _ so it never meets a resource). */
   path: '/api/_notification-channels',
 }))
 `
+}
 
 const TENANT_COLUMN = /^[a-z][a-z0-9_]{0,62}$/
 
@@ -184,6 +198,9 @@ export function migrationSources(
   column = 'tenant_id',
 ): { readonly preferences: string; readonly quietHours: string; readonly push: string } {
   const tenant = tenantLine(tenancy, column)
+  // Unique per tenant (RFC-0038 §6): preferences are per (tenant, user), and the same browser may
+  // subscribe in two teams.
+  const keyed = (columns: string): string => (tenancy ? `'${column}', ${columns}` : columns)
   return {
     preferences: `${header(PREFERENCES_TABLE, 'Per-user notification preferences')}${tenant}        t.string('notifiable_type', 64)
         t.string('notifiable_id', 64)
@@ -192,7 +209,7 @@ export function migrationSources(
         t.boolean('enabled')
         t.timestamps()
         t.unique(
-          ['notifiable_type', 'notifiable_id', 'notification_type', 'channel'],
+          [${keyed("'notifiable_type', 'notifiable_id', 'notification_type', 'channel'")}],
           'notification_preferences_choice_unique',
         )
 ${footer(PREFERENCES_TABLE)}`,
@@ -202,7 +219,7 @@ ${footer(PREFERENCES_TABLE)}`,
         t.string('ends_at', 5)
         t.string('timezone', 64)
         t.timestamps()
-        t.unique(['notifiable_type', 'notifiable_id'], 'notification_quiet_hours_subject_unique')
+        t.unique([${keyed("'notifiable_type', 'notifiable_id'")}], 'notification_quiet_hours_subject_unique')
 ${footer(QUIET_HOURS_TABLE)}`,
     push: `${header(PUSH_TABLE, 'Browser push subscriptions; endpoint_hash (SHA-256) is the unique key')}${tenant}        t.string('notifiable_type', 64)
         t.string('notifiable_id', 64)
@@ -212,7 +229,7 @@ ${footer(QUIET_HOURS_TABLE)}`,
         t.string('auth', 64)
         t.timestamp('last_used_at').nullable()
         t.timestamps()
-        t.unique(['endpoint_hash'])
+        t.unique([${keyed("'endpoint_hash'")}], 'notification_push_subscriptions_endpoint_unique')
         t.index(['notifiable_type', 'notifiable_id'], 'notification_push_subscriptions_subject_index')
 ${footer(PUSH_TABLE)}`,
   }

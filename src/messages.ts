@@ -7,6 +7,7 @@
  */
 import { defineMessages, type MessageCatalog } from '@strutvane/framework/core'
 import { ISSUE_MESSAGES, PROBLEMS } from './errors.ts'
+import type { NcSettings } from './settings.ts'
 
 /** Every key of this package starts with this. */
 export const MESSAGE_PREFIX = 'notification-channels.'
@@ -48,3 +49,22 @@ export const MESSAGES_EN: MessageCatalog = defineMessages(
     ...Object.entries(ISSUE_MESSAGES).map(([code, text]) => [messageKey(`issue.${code}`), text]),
   ]),
 )
+
+/**
+ * The labels of the configured notification types as an English catalog
+ * (`notification-channels.types.<type>`), so an app's catalog can translate them. Types configured
+ * with a catalog key are left out: their text is the app's.
+ *
+ * @example
+ * app.addMessages(typeLabels(settings))
+ */
+export function typeLabels(settings: NcSettings): MessageCatalog {
+  return defineMessages(
+    'en',
+    Object.fromEntries(
+      Object.values(settings.preferences.types)
+        .filter((type) => type.labelKey === messageKey(`types.${type.type}`))
+        .map((type) => [type.labelKey, type.label]),
+    ),
+  )
+}

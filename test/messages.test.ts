@@ -219,7 +219,46 @@ describe('SmsMessage', () => {
   })
 })
 
+describe('trusted text', () => {
+  it('sends Slack .mrkdwn() as written, still checked', () => {
+    const result = new SlackMessage('t')
+      .mrkdwn('<https://app.example.com|Open> *now*')
+      .render('production')
+    expect(JSON.stringify(result)).toContain('<https://app.example.com|Open> *now*')
+    const bad = new SlackMessage('t').mrkdwn('').mrkdwn('x\u0007').mrkdwn('y'.repeat(3001))
+    const refused = bad.render('production')
+    expect(refused.ok).toBe(false)
+    expect(JSON.stringify(refused)).toMatch(/non-empty.*control characters.*at most 3000/)
+  })
+
+  it('sends Teams .markdown() as written next to escaped .text()', () => {
+    const result = new TeamsMessage('t')
+      .text('[x](https://evil)')
+      .markdown('[Open](https://app.example.com)')
+      .render('production')
+    const json = JSON.stringify(result)
+    expect(json).toContain('[Open](https://app.example.com)')
+    expect(json).toContain(JSON.stringify(escapeTeamsMarkdown('[x](https://evil)')).slice(1, -1))
+    expect(new TeamsMessage('t').markdown('').render('production').ok).toBe(false)
+  })
+})
+
 describe('WebPushMessage', () => {
+  it('keeps a click URL on the app unless external links are allowed', () => {
+    const rules = { appUrl: 'https://app.example.com' }
+    expect(new WebPushMessage('t').url('/invoices/1').render('production', rules).ok).toBe(true)
+    expect(
+      new WebPushMessage('t').url('https://app.example.com/x').render('production', rules).ok,
+    ).toBe(true)
+    const away = new WebPushMessage('t').url('https://evil.example/x')
+    expect(away.render('production', rules)).toMatchObject({ ok: false })
+    expect(JSON.stringify(away.render('production', rules))).toContain('allowExternalUrls')
+    expect(away.render('production', { ...rules, allowExternalUrls: true }).ok).toBe(true)
+    // Without APP_URL only app paths pass.
+    expect(away.render('production', {}).ok).toBe(false)
+    expect(away.render('production', { appUrl: 'not a url' }).ok).toBe(false)
+  })
+
   it('renders the payload and options', () => {
     const result = new WebPushMessage('Title')
       .body('Body\nline')

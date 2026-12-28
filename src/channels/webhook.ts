@@ -34,7 +34,7 @@ async function postJson(
   })
   if (response.ok) return { status: 'sent' }
   const text = response.text().trim()
-  throw new ChannelDeliveryError('nc_provider_rejected', channel, {
+  throw new ChannelDeliveryError('notification_channels_provider_rejected', channel, {
     retryable: false,
     status: response.status,
     reason: KEYWORD.test(text) ? `${channel}_${text}` : `${channel}_rejected`,
@@ -51,6 +51,7 @@ export function slackSpec(deps: ChannelDeps): ChannelSpec<URL, Body> {
   return {
     name: 'slack',
     rateLimit: deps.settings.slack.rateLimit,
+    routeKey: (url) => url.href,
     async route(raw) {
       if (raw === undefined) return undefined
       return checkOutboundUrl(raw, {
@@ -86,6 +87,7 @@ export function teamsSpec(deps: ChannelDeps): ChannelSpec<URL, Body> {
   return {
     name: 'teams',
     rateLimit: deps.settings.teams.rateLimit,
+    routeKey: (url) => url.href,
     async route(raw) {
       if (raw === undefined) return undefined
       return checkOutboundUrl(raw, {

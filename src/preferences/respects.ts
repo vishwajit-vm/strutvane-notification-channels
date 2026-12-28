@@ -15,7 +15,7 @@ import { PreferenceGateToken } from '../tokens.ts'
  * `false` when the notifiable turned `channel` off for this notification's type. Quiet hours are
  * not applied to built-in channels.
  *
- * @throws NcError `nc_not_installed` when the provider isn't listed
+ * @throws NcError `notification_channels_not_installed` when the provider isn't listed
  * @example
  * class InvoicePaid extends Notification<{ id: string }> {
  *   shouldSend(user: Notifiable, channel: string) {
@@ -29,7 +29,7 @@ export async function respectsPreferences(
   notification: AnyNotification,
 ): Promise<boolean> {
   const container = app().container
-  if (!container.has(PreferenceGateToken)) throw new NcError('nc_not_installed')
+  if (!container.has(PreferenceGateToken)) throw new NcError('notification_channels_not_installed')
   return container.make(PreferenceGateToken).allows({
     notifiable: notificationKeyOf(notifiable),
     tenantId: currentTenant(),

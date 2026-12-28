@@ -11,7 +11,7 @@
  *   can't be read, so a governed type is skipped (`no_tenant`) rather than sent against an opt-out.
  *   Send inside the tenant (`runWithTenant`) to deliver it.
  * - A missing table (not migrated) or a database failure is not "allowed": it throws a retryable
- *   `nc_unavailable`, so a queued delivery waits for the database instead of ignoring an opt-out.
+ *   `notification_channels_unavailable`, so a queued delivery waits for the database instead of ignoring an opt-out.
  *
  * @module
  */
@@ -28,11 +28,11 @@ import type { PreferenceStore } from './store.ts'
  * What the gate decided.
  *
  * @example
- * const decision: GateDecision = { send: false, reason: 'preference_off' }
+ * const decision: GateDecision = { send: false, reason: 'opted_out' }
  */
 export type GateDecision =
   | { readonly send: true }
-  | { readonly send: false; readonly reason: 'preference_off' }
+  | { readonly send: false; readonly reason: 'opted_out' }
   | { readonly send: false; readonly reason: 'no_tenant' }
   | { readonly send: false; readonly reason: 'quiet_hours'; readonly until: number }
 
@@ -69,7 +69,7 @@ export class PreferenceGate {
   /**
    * Decide one delivery.
    *
-   * @throws ChannelDeliveryError `nc_unavailable` (retryable) when the preferences can't be read
+   * @throws ChannelDeliveryError `notification_channels_unavailable` (retryable) when the preferences can't be read
    * @example
    * await gate.decide(question)
    */
@@ -82,7 +82,7 @@ export class PreferenceGate {
     const read = async (): Promise<GateDecision> => {
       const choices = await this.#store.choicesFor(subject, question.type)
       if (!allows(choices, question.type, question.channel, settings))
-        return { send: false, reason: 'preference_off' }
+        return { send: false, reason: 'opted_out' }
       if (prefs.urgentTypes.includes(question.type)) return { send: true }
       const window = await this.#store.quietHours(subject)
       if (window === undefined) return { send: true }
@@ -95,7 +95,7 @@ export class PreferenceGate {
         : await runWithTenant(question.tenantId, read)
     } catch (error) {
       if (isTenantRequired(error)) return { send: false, reason: 'no_tenant' }
-      throw new ChannelDeliveryError('nc_unavailable', question.channel, {
+      throw new ChannelDeliveryError('notification_channels_unavailable', question.channel, {
         retryable: true,
         reason: 'preferences_unreadable',
         cause: error,

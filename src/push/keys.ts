@@ -79,7 +79,7 @@ export interface VapidKeys {
  * Check a VAPID key pair and subject. The private key must be 32 bytes, the public key the
  * matching uncompressed point. Error messages name the `.env` key, never the value.
  *
- * @throws NcError `nc_invalid_config`
+ * @throws NcError `notification_channels_invalid_config`
  * @example
  * checkVapidKeys({ publicKey: env.VAPID_PUBLIC_KEY, privateKey: env.VAPID_PRIVATE_KEY, subject: 'mailto:ops@example.com' })
  */

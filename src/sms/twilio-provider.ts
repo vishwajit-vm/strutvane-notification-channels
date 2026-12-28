@@ -31,18 +31,29 @@ export class TwilioSmsProvider implements SmsProvider {
   readonly #settings: TwilioSettings
   readonly #transport: Transport
   readonly #origin: string
+  readonly #retryAfterWrite: boolean
 
-  /** `origin` is for tests (a local receiver); production always uses {@link TWILIO_ORIGIN}. */
-  constructor(settings: TwilioSettings, transport: Transport, origin: string = TWILIO_ORIGIN) {
+  /**
+   * `origin` is for tests (a local receiver); production always uses {@link TWILIO_ORIGIN}.
+   * `retryAfterWrite` is `sms.retryAfterWrite`: `false` (the default) never retries a timeout or a
+   * dropped connection, after which Twilio may already have the text.
+   */
+  constructor(
+    settings: TwilioSettings,
+    transport: Transport,
+    origin: string = TWILIO_ORIGIN,
+    retryAfterWrite = false,
+  ) {
     this.#settings = settings
     this.#transport = transport
     this.#origin = origin
+    this.#retryAfterWrite = retryAfterWrite
   }
 
   async send(sms: OutgoingSms, _context: SmsSendContext): Promise<void> {
     const { accountSid, authToken, apiKey, apiSecret, messagingServiceSid } = this.#settings
     if (accountSid === undefined)
-      throw new ChannelDeliveryError('nc_invalid_config', 'sms', {
+      throw new ChannelDeliveryError('notification_channels_invalid_config', 'sms', {
         retryable: false,
         reason: 'twilio_not_configured',
       })
@@ -58,6 +69,7 @@ export class TwilioSmsProvider implements SmsProvider {
     const response = await this.#transport.post({
       channel: 'sms',
       public: true,
+      retryAmbiguous: this.#retryAfterWrite,
       url,
       headers: {
         authorization: `Basic ${Buffer.from(`${user}:${password ?? ''}`).toString('base64')}`,
@@ -72,7 +84,7 @@ export class TwilioSmsProvider implements SmsProvider {
       typeof answer === 'object' && answer !== null && 'code' in answer
         ? (answer as { readonly code?: unknown }).code
         : undefined
-    throw new ChannelDeliveryError('nc_provider_rejected', 'sms', {
+    throw new ChannelDeliveryError('notification_channels_provider_rejected', 'sms', {
       retryable: false,
       status: response.status,
       reason:

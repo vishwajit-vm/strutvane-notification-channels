@@ -24,7 +24,14 @@ import {
   MAX_ISSUES,
   NcError,
 } from '../src/errors.ts'
-import { checkOutboundUrl, hostAllowed, isLocalEnvironment, isSafeLink } from '../src/hosts.ts'
+import {
+  checkOutboundUrl,
+  hostAllowed,
+  isHostPattern,
+  isLocalEnvironment,
+  isSafeLink,
+} from '../src/hosts.ts'
+import { typeLabels } from '../src/messages.ts'
 import { isPackageChannel } from '../src/names.ts'
 import {
   checkVapidKeys,
@@ -33,10 +40,16 @@ import {
   publicKeyOf,
   toBase64Url,
 } from '../src/push/keys.ts'
-import { ChannelRateLimiter } from '../src/rate-limit.ts'
+import { ChannelRateLimiter, keyedHash } from '../src/rate-limit.ts'
 import { maskPhone, originOf } from '../src/redact.ts'
 import { phoneRoute, routeOf } from '../src/routes.ts'
-import { checkTwilio, resolveSettings } from '../src/settings.ts'
+import { SENT_TTL_SECONDS, SentLedger } from '../src/sent.ts'
+import {
+  checkForEnvironment,
+  checkTwilio,
+  isCallingCode,
+  resolveSettings,
+} from '../src/settings.ts'
 import { codePoints, hasControl, isCleanText, utf8Bytes } from '../src/text.ts'
 import { StepClock } from './helpers/app.ts'
 
@@ -55,14 +68,20 @@ describe('resolveSettings', () => {
       driver: 'log',
       from: undefined,
       allowLogInProduction: false,
+      dailyMax: 1000,
+      perTenantDailyMax: 200,
+      retryAfterWrite: false,
     })
     expect(settings.webPush.keys).toBeUndefined()
+    expect(settings.webPush.allowExternalUrls).toBe(false)
     expect(settings.preferences).toMatchObject({
       notifiable: 'users',
       quietHours: 'defer',
       permission: null,
-      screenPermission: 'notification-channels.preferences',
+      builtIns: false,
     })
+    expect(settings.permissions).toEqual({ view: 'notification_channels.view' })
+    expect(settings.uiPath).toBe('/notification-preferences')
     expect(settings.path).toBe('/api/_notification-channels')
     expect(settings.routes).toBe(true)
   })
@@ -91,12 +110,14 @@ describe('resolveSettings', () => {
         quietHours: 'skip',
         urgentTypes: ['security-alert'],
         permission: 'notifications.manage',
-        screenPermission: null,
+        builtIns: true,
         types: {
           'a-b': { channels: null },
           digest: { label: 'Digest', channels: ['mail'], default: false, locked: true },
         },
       },
+      permissions: { view: null },
+      uiPath: '/settings/alerts',
       path: '/api/_prefs',
       routes: false,
     })
@@ -108,10 +129,26 @@ describe('resolveSettings', () => {
     })
     expect(settings.webPush.keys?.publicKey).toBe(keys.publicKey)
     expect(settings.preferences.types).toEqual({
-      'a-b': { type: 'a-b', label: 'a-b', channels: null, default: true, locked: false },
-      digest: { type: 'digest', label: 'Digest', channels: ['mail'], default: false, locked: true },
+      'a-b': {
+        type: 'a-b',
+        label: 'a-b',
+        labelKey: 'notification-channels.types.a-b',
+        channels: null,
+        default: true,
+        locked: false,
+      },
+      digest: {
+        type: 'digest',
+        label: 'Digest',
+        labelKey: 'notification-channels.types.digest',
+        channels: ['mail'],
+        default: false,
+        locked: true,
+      },
     })
-    expect(settings.preferences.screenPermission).toBeNull()
+    expect(settings.permissions.view).toBeNull()
+    expect(settings.uiPath).toBe('/settings/alerts')
+    expect(settings.preferences.builtIns).toBe(true)
     expect(settings.routes).toBe(false)
   })
 
@@ -176,14 +213,87 @@ describe('resolveSettings', () => {
     ],
     ['bad urgent type', { preferences: { urgentTypes: ['A B'] } }, /urgentTypes/],
     ['bad path', { path: '/api/prefs' }, /path must be/],
+    ['bad ui path', { uiPath: 'settings' }, /uiPath/],
+    ['ui path with a dot segment', { uiPath: '/a/../b' }, /uiPath/],
+    ['bad view permission', { permissions: { view: 'view' } }, /permission name/],
+    [
+      'unknown permissions key',
+      { permissions: { edit: 'x.y' } },
+      /permissions\.edit is not a setting/,
+    ],
+    ['zero daily cap', { sms: { dailyMax: 0 } }, /sms\.dailyMax/],
+    ['huge tenant cap', { sms: { perTenantDailyMax: 10_000_001 } }, /sms\.perTenantDailyMax/],
+    ['bad retryAfterWrite', { sms: { retryAfterWrite: 'no' } }, /must be true or false/],
+    ['bad allowExternalUrls', { webPush: { allowExternalUrls: 1 } }, /must be true or false/],
+    ['bad builtIns', { preferences: { builtIns: 'yes' } }, /must be true or false/],
+    ['a one-label wildcard host', { slack: { hosts: ['*.com'] } }, /slack\.hosts must only hold/],
+    ['a wildcard inside a host', { teams: { hosts: ['a.*.com'] } }, /teams\.hosts must only hold/],
     ['bad routes', { routes: 1 }, /routes must be true or false/],
   ])('refuses %s', (_name, value, message) => {
     expect(() => resolveSettings(value)).toThrow(message)
     try {
       resolveSettings(value)
     } catch (error) {
-      expect(error).toMatchObject({ code: 'nc_invalid_config', status: 500 })
+      expect(error).toMatchObject({ code: 'notification_channels_invalid_config', status: 500 })
     }
+  })
+})
+
+describe('host patterns and the environment', () => {
+  it('accepts exact hosts, *. plus at least two labels, and a bare * (local and testing only)', () => {
+    expect(isHostPattern('hooks.slack.com')).toBe(true)
+    expect(isHostPattern('*.logic.azure.com')).toBe(true)
+    expect(isHostPattern('*.example.com')).toBe(true)
+    expect(isHostPattern('*')).toBe(true)
+    expect(isHostPattern('*.com')).toBe(false)
+    expect(isHostPattern('**.example.com')).toBe(false)
+    expect(isHostPattern('a.*.com')).toBe(false)
+    expect(isHostPattern('*example.com')).toBe(false)
+  })
+
+  it('refuses a bare * host outside local and testing', () => {
+    const open = resolveSettings({
+      slack: { hosts: ['*'] },
+      teams: { hosts: ['*'] },
+      webPush: { hosts: ['*'] },
+    })
+    expect(() => checkForEnvironment(open, 'local')).not.toThrow()
+    expect(() => checkForEnvironment(open, 'testing')).not.toThrow()
+    expect(() => checkForEnvironment(open, 'production')).toThrow(/slack\.hosts/)
+    expect(() => checkForEnvironment(open, 'staging')).toThrow(/notification_channels|hosts/)
+    for (const channel of ['teams', 'webPush'] as const)
+      expect(() =>
+        checkForEnvironment(resolveSettings({ [channel]: { hosts: ['*'] } }), 'production'),
+      ).toThrow(new RegExp(`${channel}\\.hosts`))
+    expect(() => checkForEnvironment(resolveSettings({}), 'production')).not.toThrow()
+  })
+
+  it('reads caps, the ui path and catalog-key labels', () => {
+    const settings = resolveSettings({
+      sms: { dailyMax: null, perTenantDailyMax: 5 },
+      uiPath: '/settings/notification-preferences',
+      preferences: {
+        types: {
+          'invoice-paid': { label: 'notification-channels.types.paid' },
+          digest: { label: 'Weekly digest' },
+        },
+      },
+    })
+    expect(settings.sms.dailyMax).toBeNull()
+    expect(settings.sms.perTenantDailyMax).toBe(5)
+    expect(settings.uiPath).toBe('/settings/notification-preferences')
+    expect(settings.preferences.types['invoice-paid']).toMatchObject({
+      label: 'invoice-paid',
+      labelKey: 'notification-channels.types.paid',
+    })
+    // Only plain labels go into the package's own catalog; a key is the app's to translate.
+    const catalog = JSON.stringify(typeLabels(settings))
+    expect(catalog).toContain('notification-channels.types.digest')
+    expect(catalog).toContain('Weekly digest')
+    expect(catalog).not.toContain('notification-channels.types.paid')
+    expect(isCallingCode('+91')).toBe(true)
+    expect(isCallingCode('+0')).toBe(false)
+    expect(isCallingCode('91')).toBe(false)
   })
 })
 
@@ -284,16 +394,24 @@ describe('outbound URLs', () => {
     expect(checkOutboundUrl(new URL('https://a.example.com/x'), rules).hostname).toBe(
       'a.example.com',
     )
-    expect(reason(42)).toBe('nc_invalid_route:not_a_url')
-    expect(reason('nope')).toBe('nc_invalid_route:not_a_url')
-    expect(reason(`https://hooks.slack.com/${'x'.repeat(2048)}`)).toBe('nc_invalid_route:not_a_url')
-    expect(reason('http://hooks.slack.com/x')).toBe('nc_invalid_route:not_https')
-    expect(reason('https://u:p@hooks.slack.com/x')).toBe('nc_invalid_route:credentials') // trufflehog:ignore
-    expect(reason('https://hooks.slack.com/x#y')).toBe('nc_invalid_route:fragment')
-    expect(reason('https://hooks.slack.com:444/x')).toBe('nc_invalid_route:port')
-    expect(reason('https://example.com/x')).toBe('nc_host_not_allowed:host_not_allowed')
+    expect(reason(42)).toBe('notification_channels_invalid_route:not_a_url')
+    expect(reason('nope')).toBe('notification_channels_invalid_route:not_a_url')
+    expect(reason(`https://hooks.slack.com/${'x'.repeat(2048)}`)).toBe(
+      'notification_channels_invalid_route:not_a_url',
+    )
+    expect(reason('http://hooks.slack.com/x')).toBe('notification_channels_invalid_route:not_https')
+    expect(reason('https://u:p@hooks.slack.com/x')).toBe(
+      'notification_channels_invalid_route:credentials',
+    ) // trufflehog:ignore
+    expect(reason('https://hooks.slack.com/x#y')).toBe(
+      'notification_channels_invalid_route:fragment',
+    )
+    expect(reason('https://hooks.slack.com:444/x')).toBe('notification_channels_invalid_route:port')
+    expect(reason('https://example.com/x')).toBe(
+      'notification_channels_host_not_allowed:host_not_allowed',
+    )
     expect(reason('https://hooks.slack.com.evil.com/x')).toBe(
-      'nc_host_not_allowed:host_not_allowed',
+      'notification_channels_host_not_allowed:host_not_allowed',
     )
     // Local and testing allow plain http and ports, for a receiver on this machine.
     expect(reason('http://hooks.slack.com:8080/x', 'local')).toBeUndefined()
@@ -398,14 +516,20 @@ describe('routes', () => {
 describe('errors', () => {
   it('builds problems and issues from the catalog', () => {
     const error = invalid(Array.from({ length: 30 }, (_, i) => issue(['p', i], 'required')))
-    expect(error).toMatchObject({ code: 'nc_validation_failed', status: 422 })
+    expect(error).toMatchObject({ code: 'notification_channels_validation_failed', status: 422 })
     expect(error.issues).toHaveLength(MAX_ISSUES)
-    expect(issue(['x'], 'too_many', { max: 3 })).toMatchObject({ field: 'x', params: { max: 3 } })
+    expect(issue(['x'], 'too_many_items', { max: 3 })).toMatchObject({
+      field: 'x',
+      params: { max: 3 },
+    })
     expect(issue(['x'], 'no_such_code').message).toBe('The value is invalid.')
     expect(isNcError(configError('x'))).toBe(true)
     expect(isNcError(new Error('x'))).toBe(false)
-    expect(new NcError('nc_rate_limited', { hint: 'h' })).toMatchObject({ status: 429, hint: 'h' })
-    const delivery = new ChannelDeliveryError('nc_timeout', 'sms', {
+    expect(new NcError('notification_channels_rate_limited', { hint: 'h' })).toMatchObject({
+      status: 429,
+      hint: 'h',
+    })
+    const delivery = new ChannelDeliveryError('notification_channels_timeout', 'sms', {
       retryable: true,
       status: 504,
       cause: new Error('c'),
@@ -413,7 +537,10 @@ describe('errors', () => {
     expect(delivery.message).toContain('(sms, HTTP 504)')
     expect(delivery.cause).toBeInstanceOf(Error)
     expect(
-      new ChannelDeliveryError('nc_network', 'x', { retryable: true, message: 'm' }).message,
+      new ChannelDeliveryError('notification_channels_network', 'x', {
+        retryable: true,
+        message: 'm',
+      }).message,
     ).toBe('m')
   })
 
@@ -439,6 +566,73 @@ describe('errors', () => {
   })
 })
 
+describe('ChannelRateLimiter: windows, days and the sent record', () => {
+  it('says how long the window still lasts', async () => {
+    const clock = new StepClock()
+    const store = new MemoryCacheStore({ clock })
+    const limiter = new ChannelRateLimiter(() => store, new Uint8Array(32).fill(1))
+    const limit = { max: 1, perSeconds: 60 }
+    await limiter.hit('slack', 't1', limit)
+    clock.set(clock.now() + 20_000)
+    const refused = await limiter.hit('slack', 't1', limit).catch((error: unknown) => error)
+    expect(refused).toMatchObject({ reason: 'channel_limit' })
+    const left = (refused as { retryAfterSeconds?: number }).retryAfterSeconds ?? 0
+    expect(left).toBeGreaterThanOrEqual(39)
+    expect(left).toBeLessThanOrEqual(41)
+  })
+
+  it('caps a UTC day for the app and per tenant, until midnight', async () => {
+    const clock = new StepClock()
+    clock.set(Date.UTC(2026, 11, 29, 23, 0, 0))
+    const store = new MemoryCacheStore({ clock })
+    const limiter = new ChannelRateLimiter(() => store, new Uint8Array(32).fill(1))
+    const caps = { app: 3, tenant: 1 }
+    await limiter.hitDaily('sms', 't1', caps, clock.now())
+    const tenant = await limiter
+      .hitDaily('sms', 't1', caps, clock.now())
+      .catch((error: unknown) => error)
+    // Permanent (an abuse backstop, never queued for later), and not counted against the app.
+    expect(tenant).toMatchObject({ reason: 'tenant_daily_limit', retryable: false })
+    await limiter.hitDaily('sms', undefined, caps, clock.now())
+    await limiter.hitDaily('sms', 't2', caps, clock.now())
+    await expect(limiter.hitDaily('sms', 't3', caps, clock.now())).rejects.toMatchObject({
+      reason: 'daily_limit',
+      retryable: false,
+    })
+    // The app's refusal gave t3's unit back: t3 still has its one text today.
+    await limiter.hitDaily('sms', 't3', { app: null, tenant: 1 }, clock.now())
+    await limiter.hitDaily('sms', 't4', { app: null, tenant: null }, clock.now())
+    clock.set(Date.UTC(2026, 11, 30, 0, 0, 1))
+    await limiter.hitDaily('sms', 't2', caps, clock.now())
+  })
+
+  it('remembers a success by hash only, and never fails a send for the cache', async () => {
+    const store = new MemoryCacheStore({ clock: new StepClock() })
+    const limiter = new ChannelRateLimiter(() => store, new Uint8Array(32).fill(1))
+    const old = new Uint8Array(32).fill(1)
+    const ledger = new SentLedger(() => store, [old])
+    expect(await ledger.seen('n1', 'sms', '+15550000000')).toBe(false)
+    await ledger.record('n1', 'sms', '+15550000000')
+    expect(await ledger.seen('n1', 'sms', '+15550000000')).toBe(true)
+    expect(await ledger.seen('n2', 'sms', '+15550000000')).toBe(false)
+    expect(await ledger.seen('n1', 'slack', '+15550000000')).toBe(false)
+    expect(limiter.subject('x')).toBe(keyedHash(old, 'x'))
+    // After key:rotate the record made under the old key is still found; new ones use the new key.
+    const rotated = new SentLedger(() => store, [new Uint8Array(32).fill(2), old])
+    expect(await rotated.seen('n1', 'sms', '+15550000000')).toBe(true)
+    await rotated.record('n9', 'sms', '+15550000000')
+    expect(await ledger.seen('n9', 'sms', '+15550000000')).toBe(false)
+    expect(await rotated.seen('n9', 'sms', '+15550000000')).toBe(true)
+    expect(() => new SentLedger(() => store, [])).toThrow(/at least one key/)
+    const broken = new SentLedger(
+      () => ({ put: async () => Promise.reject(new Error('down')) }) as never,
+      [old],
+    )
+    await expect(broken.record('n1', 'sms', 'x')).resolves.toBeUndefined()
+    expect(SENT_TTL_SECONDS).toBeGreaterThanOrEqual(86_400)
+  })
+})
+
 describe('ChannelRateLimiter', () => {
   it('counts per channel and tenant, and refuses over the limit (retryable)', async () => {
     const store = new MemoryCacheStore({ clock: new StepClock() })
@@ -446,7 +640,7 @@ describe('ChannelRateLimiter', () => {
     const limit = { max: 1, perSeconds: 60 }
     await limiter.hit('sms', 't1', limit)
     await expect(limiter.hit('sms', 't1', limit)).rejects.toMatchObject({
-      code: 'nc_rate_limited',
+      code: 'notification_channels_rate_limited',
       reason: 'channel_limit',
       retryable: true,
     })
@@ -471,7 +665,7 @@ describe('ChannelRateLimiter', () => {
     const one = new ChannelRateLimiter(() => watched, new Uint8Array(32).fill(1))
     await one.hitRecipient('sms', '+15550000000', limit)
     await expect(one.hitRecipient('sms', '+15550000000', limit)).rejects.toMatchObject({
-      code: 'nc_rate_limited',
+      code: 'notification_channels_rate_limited',
       reason: 'recipient_limit',
     })
     await one.hitRecipient('sms', '+15550000001', limit)

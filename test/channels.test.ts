@@ -29,6 +29,7 @@ import { SlackMessage } from '../src/messages/slack.ts'
 import { SmsMessage } from '../src/messages/sms.ts'
 import { TeamsMessage } from '../src/messages/teams.ts'
 import { WebPushMessage } from '../src/messages/web-push.ts'
+import { MAX_JITTER_SECONDS } from '../src/preferences/deferral.ts'
 import { respectsPreferences } from '../src/preferences/respects.ts'
 import { PreferenceStore } from '../src/preferences/store.ts'
 import { generateVapidKeys } from '../src/push/keys.ts'
@@ -69,6 +70,8 @@ class InvoicePaid extends Notification<Data> {
 }
 
 const LOCAL = ['127.0.0.1']
+/** A queue connection that keeps delayed jobs (the testing default, sync, doesn't). */
+const MEMORY_QUEUE = { default: 'memory', connections: { memory: { driver: 'memory' } } }
 /** safeFetch allowed to reach this machine's receiver: the only way past `public` requests. */
 const loopbackFetch: typeof safeFetch = (target, options) =>
   safeFetch(target, { ...options, allow: ['127.0.0.1/32'] })
@@ -172,13 +175,31 @@ describe('slack and teams', () => {
     expect(await send(t.app, 'slack', url)).toMatchObject({ status: 'failed' })
     const failed = t.logger.entries.find((e) => e.fields?.['outcome'] === 'failed')
     expect(failed?.fields).toMatchObject({
-      code: 'nc_provider_rejected',
+      code: 'notification_channels_provider_rejected',
       reason: 'slack_no_service',
       retryable: false,
     })
     hook.answer(() => ({ status: 400, body: 'free text with secrets' }))
     await send(t.app, 'slack', url)
     expect(t.logger.dump()).not.toContain('free text')
+  })
+
+  it('ignores proxy variables: requests go straight to the checked address', async () => {
+    const { hook, t, url } = await slackApp()
+    const saved = { https: process.env['HTTPS_PROXY'], http: process.env['HTTP_PROXY'] }
+    process.env['HTTPS_PROXY'] = 'http://127.0.0.1:9'
+    process.env['HTTP_PROXY'] = 'http://127.0.0.1:9'
+    try {
+      expect(await send(t.app, 'slack', url)).toMatchObject({ status: 'sent' })
+      expect(hook.requests).toHaveLength(1)
+    } finally {
+      for (const [key, value] of [
+        ['HTTPS_PROXY', saved.https],
+        ['HTTP_PROXY', saved.http],
+      ] as const)
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+    }
   })
 
   it('never follows a redirect', async () => {
@@ -191,7 +212,10 @@ describe('slack and teams', () => {
     const codes = t.logger.entries
       .filter((e) => e.fields?.['outcome'] === 'failed')
       .map((e) => e.fields?.['code'])
-    expect(codes).toEqual(['nc_redirect_refused', 'nc_redirect_refused'])
+    expect(codes).toEqual([
+      'notification_channels_redirect_refused',
+      'notification_channels_redirect_refused',
+    ])
   })
 
   it('refuses a private address after DNS (SSRF), even for an allowed host name', async () => {
@@ -213,7 +237,10 @@ describe('slack and teams', () => {
       status: 'failed',
     })
     const failed = t.logger.entries.find((e) => e.fields?.['outcome'] === 'failed')
-    expect(failed?.fields).toMatchObject({ code: 'nc_blocked_address', retryable: false })
+    expect(failed?.fields).toMatchObject({
+      code: 'notification_channels_blocked_address',
+      retryable: false,
+    })
     // Loopback without http.allow is refused too.
     const plain = await ncApp({
       settings: { channels: ['slack'], http: { attempts: 1 }, slack: { hosts: LOCAL } },
@@ -251,7 +278,10 @@ describe('slack and teams', () => {
         ),
       ),
     )
-    expect(result).toMatchObject({ status: 'failed', code: 'nc_invalid_message' })
+    expect(result).toMatchObject({
+      status: 'failed',
+      code: 'notification_channels_invalid_message',
+    })
     expect(hook.requests).toHaveLength(0)
   })
 
@@ -275,7 +305,128 @@ describe('slack and teams', () => {
     expect(await send(t.app, 'slack', url)).toMatchObject({ status: 'sent' })
     expect(await send(t.app, 'slack', url)).toMatchObject({ status: 'failed' })
     const failed = t.logger.entries.find((e) => e.fields?.['outcome'] === 'failed')
-    expect(failed?.fields).toMatchObject({ code: 'nc_rate_limited', retryable: true })
+    expect(failed?.fields).toMatchObject({
+      code: 'notification_channels_rate_limited',
+      retryable: true,
+    })
+  })
+})
+
+describe('rate limits on the queue and redelivery', () => {
+  class QueuedPaid extends InvoicePaid {
+    static override readonly type: string = 'invoice-paid-queued'
+    static override readonly queue = {}
+  }
+
+  async function queuedApp(extra: Readonly<Record<string, unknown>> = {}) {
+    const jobs: QueuedNotification[] = []
+    const hook = await receiver()
+    const t = await ncApp({
+      settings: local(extra),
+      config: { queue: MEMORY_QUEUE },
+      before: (app) => {
+        app.container.value(NotificationQueueToken, { enqueue: async (job) => void jobs.push(job) })
+      },
+    })
+    const manager = t.app.make(NotificationManagerToken)
+    const user = (route: string) =>
+      notifiable({ type: 'users', id: '1', routes: { slack: route, sms: '+15551234567' } })
+    manager.resolveNotifiablesUsing('users', async () => user(`${hook.origin}/x`))
+    return { jobs, hook, t, manager, user }
+  }
+
+  it('puts a queued delivery over the limit back on the queue until the window opens', async () => {
+    const { jobs, hook, t, manager, user } = await queuedApp({
+      slack: { hosts: LOCAL, rateLimit: { max: 1, perSeconds: 60 } },
+    })
+    InvoicePaid.channels = ['slack']
+    const route = `${hook.origin}/x`
+    const first = await settle(() =>
+      t.app.run(() => manager.sendNow(user(route), new QueuedPaid({ number: '1' }))),
+    )
+    expect(first).toMatchObject({ status: 'sent' })
+    const second = await settle(() =>
+      t.app.run(() => manager.sendNow(user(route), new QueuedPaid({ number: '2' }))),
+    )
+    expect(second).toMatchObject({ status: 'skipped', reason: 'deferred_rate_limited' })
+    expect(hook.requests).toHaveLength(1)
+    expect(jobs).toHaveLength(1)
+    expect(jobs[0]).toMatchObject({ channel: 'slack', type: 'invoice-paid-queued' })
+    const delay = jobs[0]?.options.delaySeconds ?? 0
+    expect(delay).toBeGreaterThanOrEqual(60)
+    expect(delay).toBeLessThanOrEqual(60 + MAX_JITTER_SECONDS)
+    // A recipient limit is an abuse backstop: a queued text over it is dropped, never re-queued.
+    const texted = await queuedApp({ sms: { perRecipient: { max: 1, perSeconds: 3600 } } })
+    InvoicePaid.channels = ['sms']
+    for (const n of ['1', '2']) {
+      const result = await settle(() =>
+        texted.t.app.run(() =>
+          texted.manager.sendNow(texted.user(route), new QueuedPaid({ number: n })),
+        ),
+      )
+      expect(result).toMatchObject(
+        n === '1'
+          ? { status: 'sent' }
+          : { status: 'failed', reason: 'recipient_limit', retryable: false },
+      )
+    }
+    expect(texted.jobs).toHaveLength(0)
+    InvoicePaid.channels = ['slack']
+    // A class that isn't queued has nowhere to wait: it fails.
+    expect(await send(t.app, 'slack', route)).toMatchObject({
+      status: 'failed',
+      code: 'notification_channels_rate_limited',
+    })
+  })
+
+  it('skips a redelivery of a delivery that already succeeded (same notification id)', async () => {
+    const { jobs, hook, t, manager } = await queuedApp()
+    InvoicePaid.channels = ['slack']
+    manager.register(QueuedPaid)
+    const job: QueuedNotification = {
+      id: '0193f7c2-0000-7000-8000-000000000001',
+      type: 'invoice-paid-queued',
+      data: { number: '7' },
+      channel: 'slack',
+      notifiable: { kind: 'key', type: 'users', id: '1' },
+      afterCommit: false,
+      options: {},
+    }
+    const first = await t.app.run(() => manager.deliverQueued(job))
+    expect(first.channels[0]).toMatchObject({ status: 'sent' })
+    const again = await t.app.run(() => manager.deliverQueued(job))
+    expect(again.channels[0]).toMatchObject({ status: 'skipped', reason: 'already_sent' })
+    expect(hook.requests).toHaveLength(1)
+    expect(jobs).toHaveLength(0)
+    expect(t.logger.dump()).not.toContain(hook.origin)
+  })
+
+  it('caps the texts of a day for the app and per tenant', async () => {
+    const t = await ncApp({
+      tenancy: true,
+      settings: local({ sms: { dailyMax: 3, perTenantDailyMax: 2 } }),
+    })
+    InvoicePaid.channels = ['sms']
+    const manager = t.app.make(NotificationManagerToken)
+    let n = 0
+    const text = (tenant: string) =>
+      settle(() =>
+        t.run(tenant, () =>
+          manager.sendNow(
+            manager.route('sms', `+1555000${String(n++).padStart(4, '0')}`),
+            new InvoicePaid({ number: '1' }),
+          ),
+        ),
+      )
+    expect(await text(TENANT_A)).toMatchObject({ status: 'sent' })
+    expect(await text(TENANT_A)).toMatchObject({ status: 'sent' })
+    expect(await text(TENANT_A)).toMatchObject({ status: 'failed', reason: 'tenant_daily_limit' })
+    expect(await text(TENANT_B)).toMatchObject({ status: 'sent' })
+    // The app's cap counts every tenant's sent texts (not the one refused above).
+    expect(await text(TENANT_C)).toMatchObject({ status: 'failed', reason: 'daily_limit' })
+    // A new UTC day starts the count again.
+    t.clock.set(t.clock.now() + 86_400_000)
+    expect(await text(TENANT_C)).toMatchObject({ status: 'sent' })
   })
 })
 
@@ -290,7 +441,7 @@ describe('preferences and quiet hours', () => {
     })
     expect(await send(t.app, 'slack', url)).toMatchObject({
       status: 'skipped',
-      reason: 'preference_off',
+      reason: 'opted_out',
     })
     expect(await send(t.app, 'slack', url, { id: '2' })).toMatchObject({ status: 'sent' })
     expect(hook.requests).toHaveLength(1)
@@ -313,6 +464,7 @@ describe('preferences and quiet hours', () => {
     const hook = await receiver()
     const t = await ncApp({
       settings: local(),
+      config: { queue: MEMORY_QUEUE },
       before: (app) => {
         app.container.value(NotificationQueueToken, { enqueue: async (job) => void jobs.push(job) })
       },
@@ -326,7 +478,7 @@ describe('preferences and quiet hours', () => {
     )
     expect(await send(t.app, 'slack', `${hook.origin}/x`)).toMatchObject({
       status: 'skipped',
-      reason: 'quiet_hours_deferred',
+      reason: 'deferred_quiet_hours',
     })
     expect(hook.requests).toHaveLength(0)
     expect(jobs).toHaveLength(1)
@@ -335,11 +487,39 @@ describe('preferences and quiet hours', () => {
       channel: 'slack',
       data: { number: '42' },
       notifiable: { kind: 'key', type: 'users', id: '1' },
-      options: { delaySeconds: 8 * 3600 },
     })
+    // 8 hours to the window end, plus 0–10 minutes of jitter.
+    const delay = jobs[0]?.options.delaySeconds ?? 0
+    expect(delay).toBeGreaterThanOrEqual(8 * 3600)
+    expect(delay).toBeLessThanOrEqual(8 * 3600 + MAX_JITTER_SECONDS)
     // Outside the window it is sent.
     t.clock.set(Date.UTC(2026, 11, 29, 7, 0, 0))
     expect(await send(t.app, 'slack', `${hook.origin}/x`)).toMatchObject({ status: 'sent' })
+  })
+
+  it('skips instead of deferring when the queue connection runs jobs at once (sync)', async () => {
+    const jobs: QueuedNotification[] = []
+    const hook = await receiver()
+    // No queue config: the testing default connection is sync, which can't keep a delayed job.
+    const t = await ncApp({
+      settings: local(),
+      before: (app) => {
+        app.container.value(NotificationQueueToken, { enqueue: async (job) => void jobs.push(job) })
+      },
+    })
+    t.clock.set(Date.UTC(2026, 11, 28, 23, 0, 0))
+    await t.run(undefined, () =>
+      new PreferenceStore().setQuietHours(
+        { type: 'users', id: '1' },
+        { start: '22:00', end: '07:00', timezone: 'UTC' },
+      ),
+    )
+    expect(await send(t.app, 'slack', `${hook.origin}/x`)).toMatchObject({
+      status: 'skipped',
+      reason: 'quiet_hours',
+    })
+    expect(jobs).toHaveLength(0)
+    expect(hook.requests).toHaveLength(0)
   })
 
   it('skips during quiet hours with quietHours: skip, and delivers urgent types', async () => {
@@ -383,7 +563,7 @@ describe('preferences and quiet hours', () => {
     const inA = await t.run(TENANT_A, () => manager.sendNow(user, new InvoicePaid({ number: '1' })))
     expect(inA.reports[0]?.channels[0]).toMatchObject({
       status: 'skipped',
-      reason: 'preference_off',
+      reason: 'opted_out',
     })
     // No tenant at all: the choices can't be read, so a governed type is not sent against them.
     const outside = await t.run(undefined, () =>
@@ -405,7 +585,10 @@ describe('preferences and quiet hours', () => {
     const t = await ncApp({ tables: false, settings: local() })
     expect(await send(t.app, 'slack', `${hook.origin}/x`)).toMatchObject({ status: 'failed' })
     const failed = t.logger.entries.find((e) => e.fields?.['outcome'] === 'failed')
-    expect(failed?.fields).toMatchObject({ code: 'nc_unavailable', retryable: true })
+    expect(failed?.fields).toMatchObject({
+      code: 'notification_channels_unavailable',
+      retryable: true,
+    })
     expect(hook.requests).toHaveLength(0)
   })
 
@@ -674,6 +857,8 @@ describe('web push', () => {
     expect(request?.headers['content-encoding']).toBe('aes128gcm')
     expect(request?.headers['ttl']).toBe('60')
     expect(request?.headers['urgency']).toBe('normal')
+    // A Topic from the notification id, so a redelivery replaces rather than repeats the push.
+    expect(request?.headers['topic']).toMatch(/^[A-Za-z0-9_-]{32}$/)
     const payload = decrypt(
       request?.body ?? Buffer.alloc(0),
       browser.getPrivateKey(),
@@ -718,6 +903,33 @@ describe('web push', () => {
       expect.any(String),
     )
     expect(t.logger.dump()).not.toContain('/push/a')
+  })
+
+  it('skips a browser that already got this notification when it is delivered again', async () => {
+    const { service, t, subscribe } = await pushApp()
+    expect((await subscribe('/push/a')).status).toBe(201)
+    InvoicePaid.channels = ['web-push']
+    const manager = t.app.make(NotificationManagerToken)
+    manager.register(InvoicePaid)
+    manager.resolveNotifiablesUsing('users', async (id) => notifiable({ type: 'users', id }))
+    const job: QueuedNotification = {
+      id: '0193f7c2-0000-7000-8000-0000000000aa',
+      type: 'invoice-paid',
+      data: { number: '9' },
+      channel: 'web-push',
+      notifiable: { kind: 'key', type: 'users', id: '1' },
+      afterCommit: false,
+      options: {},
+    }
+    expect((await t.app.run(() => manager.deliverQueued(job))).channels[0]).toMatchObject({
+      status: 'sent',
+    })
+    expect((await subscribe('/push/b')).status).toBe(201)
+    expect((await t.app.run(() => manager.deliverQueued(job))).channels[0]).toMatchObject({
+      status: 'sent',
+    })
+    // The first browser got it once; only the new one got the redelivery.
+    expect(service.requests.map((r) => r.path)).toEqual(['/push/a', '/push/b'])
   })
 
   it('deletes a subscription the push service says is gone', async () => {
@@ -770,11 +982,11 @@ describe('web push', () => {
     })
     expect(await to({ endpoint: 'https://evil.example.com/x', keys })).toMatchObject({
       status: 'failed',
-      code: 'nc_host_not_allowed',
+      code: 'notification_channels_host_not_allowed',
     })
     expect(await to({ endpoint: `${service.origin}/push/x` })).toMatchObject({
       status: 'failed',
-      code: 'nc_invalid_route',
+      code: 'notification_channels_invalid_route',
     })
     expect(service.requests).toHaveLength(1)
   })

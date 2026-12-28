@@ -7,16 +7,29 @@
  * With tenancy on (`config/tenancy.ts`, or `--tenancy`), every table gets the tenant column, so
  * the ORM scopes it and PostgreSQL applies row-level security (ADR-0007).
  *
+ * - **Calling codes:** `--allowed-countries=+91,+44` fills `sms.allowedCountries` (a toll-fraud
+ *   backstop); without it the list is empty and the installer says how to set it.
+ * - **Taken table names:** when one of the app's own migrations or models already uses one of the
+ *   three table names, the installer stops before writing anything (two owners of one table would
+ *   corrupt each other's rows).
+ *
  * @module
  */
+
+import { readdir } from 'node:fs/promises'
+import { join } from 'node:path'
 import type { DevkitInstallContext, DevkitInstaller } from '@strutvane/framework/devkit'
 import {
   CONFIG_PATH,
-  CONFIG_SOURCE,
+  configSource,
   ENV_VARS,
   MIGRATIONS,
   migrationSources,
 } from './install/stubs.ts'
+import { PREFERENCES_TABLE, PUSH_TABLE, QUIET_HOURS_TABLE } from './names.ts'
+import { isCallingCode } from './settings.ts'
+
+const TABLES = [PREFERENCES_TABLE, QUIET_HOURS_TABLE, PUSH_TABLE] as const
 
 const PROVIDER = {
   specifier: '@strutvane/notification-channels/provider',
@@ -34,7 +47,13 @@ export const installer: DevkitInstaller = {
   name: '@strutvane/notification-channels',
   description: 'Notification channels: config, .env keys, three migrations and provider',
   async install(ctx: DevkitInstallContext): Promise<void> {
-    await writeOnce(ctx, CONFIG_PATH, CONFIG_SOURCE)
+    await refuseTakenTables(ctx)
+    const countries = callingCodes(ctx.answers)
+    await writeOnce(ctx, CONFIG_PATH, configSource(countries))
+    if (countries.length === 0)
+      ctx.log.warn(
+        'sms.allowedCountries is empty, so texts may go to any country. List the calling codes you text in config/notification-channels.ts (or install with --allowed-countries=+1,+44).',
+      )
     const { tenancy, column, unsure } = await tenancyOf(ctx)
     if (unsure)
       ctx.log.warn(
@@ -95,5 +114,65 @@ async function tenancyOf(
     tenancy: literal === 'true',
     column,
     unsure: literal === undefined && /\benabled\s*:/.test(code),
+  }
+}
+
+/**
+ * The calling codes from `--allowed-countries` (comma-separated, or a list), checked.
+ *
+ * @throws TypeError when one isn't a calling code such as +1 or +44
+ */
+function callingCodes(answers: Readonly<Record<string, unknown>>): readonly string[] {
+  const raw = answers['allowed-countries'] ?? answers['allowedCountries']
+  if (raw === undefined || raw === true || raw === '') return []
+  const list = (Array.isArray(raw) ? raw : String(raw).split(','))
+    .map((item) => String(item).trim())
+    .filter((item) => item !== '')
+  const bad = list.filter((item) => !isCallingCode(item))
+  if (bad.length > 0)
+    throw new TypeError(
+      `--allowed-countries takes calling codes such as +1,+44 (got ${bad.length} that aren't).`,
+    )
+  return [...new Set(list)]
+}
+
+/**
+ * Stop when an app migration (other than ours) creates, or a model maps, one of the package's
+ * tables. Reads only `database/migrations` and `app/models`.
+ *
+ * @throws Error naming the table and the file, with the fix
+ */
+async function refuseTakenTables(ctx: DevkitInstallContext): Promise<void> {
+  const ours = new Set<string>(Object.values(MIGRATIONS))
+  const checks: readonly [string, (table: string) => RegExp][] = [
+    [
+      'database/migrations',
+      (table) => new RegExp(`\\.create(?:Table)?\\(\\s*['"\`]${table}['"\`]`),
+    ],
+    ['app/models', (table) => new RegExp(`\\btable\\s*:\\s*['"\`]${table}['"\`]`)],
+  ]
+  for (const [folder, pattern] of checks) {
+    for (const path of await sourceFiles(ctx.projectRoot, folder)) {
+      if (ours.has(path)) continue
+      const code = await ctx.fs.read(path)
+      const table = TABLES.find((name) => pattern(name).test(code))
+      if (table !== undefined)
+        throw new Error(
+          `${path} already uses the table ${table}, which @strutvane/notification-channels creates. Rename your table (or remove the file if it is an old copy of this package's migration), then run the install again.`,
+        )
+    }
+  }
+}
+
+/** The `.ts`/`.js` files directly in `folder` (project-relative POSIX paths), none when it is missing. */
+async function sourceFiles(root: string, folder: string): Promise<readonly string[]> {
+  try {
+    const names = await readdir(join(root, folder))
+    return names
+      .filter((name) => /\.(?:[cm]?ts|[cm]?js)$/.test(name))
+      .sort()
+      .map((name) => `${folder}/${name}`)
+  } catch {
+    return []
   }
 }

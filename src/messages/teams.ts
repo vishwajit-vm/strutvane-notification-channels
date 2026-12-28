@@ -61,7 +61,7 @@ export function escapeTeamsMarkdown(text: string): string {
  */
 export class TeamsMessage {
   readonly #title: string
-  readonly #texts: string[] = []
+  readonly #texts: (readonly [text: string, trusted: boolean])[] = []
   readonly #facts: (readonly [string, string])[] = []
   readonly #actions: (readonly [string, string])[] = []
 
@@ -71,7 +71,17 @@ export class TeamsMessage {
 
   /** A paragraph of plain text. */
   text(text: string): this {
-    this.#texts.push(text)
+    this.#texts.push([text, false])
+    return this
+  }
+
+  /**
+   * A paragraph of **trusted** Markdown, sent as written (links and emphasis work). Never pass
+   * text a user or customer wrote: it could add a link. Length and control characters are still
+   * checked.
+   */
+  markdown(trusted: string): this {
+    this.#texts.push([trusted, true])
     return this
   }
 
@@ -119,8 +129,14 @@ export class TeamsMessage {
         wrap: true,
       },
     ]
-    for (const text of this.#texts)
-      body.push({ type: 'TextBlock', text: check(text, 'A text', TEAMS_LIMITS.text), wrap: true })
+    for (const [text, trusted] of this.#texts)
+      body.push({
+        type: 'TextBlock',
+        text: trusted
+          ? plain(text, 'A trusted Markdown text', TEAMS_LIMITS.text)
+          : check(text, 'A text', TEAMS_LIMITS.text),
+        wrap: true,
+      })
     if (this.#facts.length > TEAMS_LIMITS.facts)
       problems.push(`A Teams message may have at most ${TEAMS_LIMITS.facts} facts.`)
     if (this.#facts.length > 0)

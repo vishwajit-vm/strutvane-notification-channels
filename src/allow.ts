@@ -25,6 +25,8 @@ const FORBIDDEN: readonly (readonly [string, number, Family])[] = Object.freeze(
   ['fe80::', 10, 'ipv6'],
   ['fd00:ec2::', 32, 'ipv6'],
   ['::ffff:a9fe:0', 112, 'ipv6'],
+  // Azure's platform endpoint, which the framework doesn't refuse yet (src/http/resolver.ts).
+  ['168.63.129.16', 32, 'ipv4'],
 ])
 
 function subnet(address: string, prefix: number, family: Family): BlockList {

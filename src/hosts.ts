@@ -5,7 +5,7 @@
  *   for a local test receiver);
  * - no credentials, no fragment, at most 2,048 characters;
  * - the host matches the channel's allow-list (`hooks.slack.com`, `*.logic.azure.com`); `*` alone
- *   allows any public host.
+ *   allows any public host, and is accepted only in local/testing (checked at boot).
  *
  * The second line is the framework's `safeFetch`, which resolves the name once, refuses private,
  * loopback, link-local and metadata addresses, and pins the checked address (src/http/transport.ts).
@@ -19,9 +19,26 @@ import { hasControl } from './text.ts'
 /** The longest URL a route may be. */
 export const MAX_URL_LENGTH = 2048
 
-/** A host pattern: `*`, an exact host, or `*.domain`. */
+/** A host name: lowercase labels separated by dots. */
 export const HOST_PATTERN: RegExp =
-  /^(?:\*|(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)$/
+  /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+
+/**
+ * Is `pattern` a valid host-list entry: `*`, an exact host, or `*.` plus at least two labels?
+ * `*.com` would allow a whole top-level domain, so a wildcard needs a registrable name under it.
+ *
+ * @example
+ * isHostPattern('*.logic.azure.com') // true
+ * isHostPattern('*.com') // false
+ */
+export function isHostPattern(pattern: string): boolean {
+  if (pattern === '*') return true
+  if (pattern.startsWith('*.')) {
+    const rest = pattern.slice(2)
+    return HOST_PATTERN.test(rest) && rest.split('.').length >= 2
+  }
+  return HOST_PATTERN.test(pattern)
+}
 
 /** Environments where a plain-http test receiver is acceptable. */
 const LOCAL_ENVIRONMENTS: ReadonlySet<string> = new Set(['local', 'testing'])
@@ -70,14 +87,17 @@ export interface OutboundRules {
 
 /**
  * Check a route URL against the rules above. Throws a permanent {@link ChannelDeliveryError}
- * (`nc_invalid_route` or `nc_host_not_allowed`): a bad route never gets better by retrying.
+ * (`notification_channels_invalid_route` or `notification_channels_host_not_allowed`): a bad route never gets better by retrying.
  *
  * @example
  * checkOutboundUrl('https://hooks.slack.com/services/T0/B0/x', { channel: 'slack', hosts: ['hooks.slack.com'], environment: 'production' })
  */
 export function checkOutboundUrl(raw: unknown, rules: OutboundRules): URL {
   const bad = (reason: string) =>
-    new ChannelDeliveryError('nc_invalid_route', rules.channel, { retryable: false, reason })
+    new ChannelDeliveryError('notification_channels_invalid_route', rules.channel, {
+      retryable: false,
+      reason,
+    })
   if (typeof raw !== 'string' && !(raw instanceof URL)) throw bad('not_a_url')
   const text = typeof raw === 'string' ? raw : raw.href
   if (text.length > MAX_URL_LENGTH || !URL.canParse(text)) throw bad('not_a_url')
@@ -88,7 +108,7 @@ export function checkOutboundUrl(raw: unknown, rules: OutboundRules): URL {
   if (url.hash !== '') throw bad('fragment')
   if (url.port !== '' && !local) throw bad('port')
   if (!hostAllowed(url.hostname, rules.hosts))
-    throw new ChannelDeliveryError('nc_host_not_allowed', rules.channel, {
+    throw new ChannelDeliveryError('notification_channels_host_not_allowed', rules.channel, {
       retryable: false,
       reason: 'host_not_allowed',
     })

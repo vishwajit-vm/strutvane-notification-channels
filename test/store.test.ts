@@ -106,6 +106,34 @@ describe.each<EngineName>(['sqlite', 'pglite'])('PreferenceStore on %s', (engine
   })
 })
 
+describe.each<EngineName>(['sqlite', 'pglite'])('subscription eviction on %s', (engine) => {
+  it('drops the subscription created first, by created_at, not by id', async () => {
+    const t = await ncApp({ engine })
+    const store = new PreferenceStore()
+    await t.run(undefined, async () => {
+      await store.subscribe(ALICE, sub(1), 2)
+      await store.subscribe(ALICE, sub(2), 2)
+    })
+    // Make the second row the older one, so id order and creation order disagree.
+    const [first] = await t.raw(
+      sql`SELECT created_at FROM notification_push_subscriptions WHERE endpoint_hash = ${endpointHash(sub(1).endpoint)}`,
+    )
+    const older =
+      first?.['created_at'] instanceof Date
+        ? new Date(first['created_at'].getTime() - 3_600_000)
+        : '2000-01-01 00:00:00'
+    await t.raw(
+      sql`UPDATE notification_push_subscriptions SET created_at = ${older} WHERE endpoint_hash = ${endpointHash(sub(2).endpoint)}`,
+    )
+    await t.run(undefined, async () => {
+      await store.subscribe(ALICE, sub(3), 2)
+      expect((await store.pushTargets(ALICE)).map((target) => target.endpoint).sort()).toEqual(
+        [sub(1), sub(3)].map((s) => s.endpoint),
+      )
+    })
+  })
+})
+
 describe.each<EngineName>(['sqlite', 'pglite'])('tenancy on %s', (engine) => {
   it('keeps every table per tenant', async () => {
     const t = await ncApp({ engine, tenancy: true, runtimeRole: engine === 'pglite' })

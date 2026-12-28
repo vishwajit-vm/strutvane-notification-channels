@@ -70,7 +70,7 @@ export interface TestCommandOptions {
 }
 
 function usage(message: string, hint: string): NcError {
-  return new NcError('nc_invalid_config', { message, hint })
+  return new NcError('notification_channels_invalid_config', { message, hint })
 }
 
 /**

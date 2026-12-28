@@ -4,11 +4,21 @@
  * time zones, DST), preference precedence, the deferral job and the SMS providers.
  */
 import { createPublicKey, verify } from 'node:crypto'
-import { HttpClientError, type QueuedNotification } from '@strutvane/framework'
+import { HttpClientError, MemoryCacheStore, type QueuedNotification } from '@strutvane/framework'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
+import { dnsTimeout, isExtraRefused, type ResolverLike, resolveHost } from '../src/http/resolver.ts'
 import { fromClientError, retryAfterSeconds, Transport } from '../src/http/transport.ts'
-import { Deferral, MIN_DEFER_SECONDS } from '../src/preferences/deferral.ts'
+import {
+  DEFERRAL_WINDOW_SECONDS,
+  Deferral,
+  DeferralBudget,
+  type DelayingQueues,
+  isQueuedClass,
+  MAX_DEFERRALS,
+  MAX_JITTER_SECONDS,
+  MIN_DEFER_SECONDS,
+} from '../src/preferences/deferral.ts'
 import { isTimeZone, localMinute, quietUntil, TIME } from '../src/preferences/quiet-hours.ts'
 import { allows, switchable } from '../src/preferences/resolve.ts'
 import {
@@ -18,9 +28,10 @@ import {
   vapidAuthorization,
 } from '../src/push/crypto.ts'
 import { checkVapidKeys, fromBase64Url, generateVapidKeys } from '../src/push/keys.ts'
+import { SENT_TTL_SECONDS } from '../src/sent.ts'
 import { LogSmsProvider, OUTBOX_SIZE } from '../src/sms/log-provider.ts'
 import { TwilioSmsProvider } from '../src/sms/twilio-provider.ts'
-import { MemoryLogger } from './helpers/app.ts'
+import { MemoryLogger, StepClock } from './helpers/app.ts'
 
 /** A fake Twilio API secret (never a real one). */
 const FAKE_SECRET = 'shh' // trufflehog:ignore
@@ -109,14 +120,17 @@ describe('Transport', () => {
     expect(t.waits).toEqual([500, 2000])
     const down = transport([() => response(502)], 2)
     await expect(down.post()).rejects.toMatchObject({
-      code: 'nc_provider_unavailable',
+      code: 'notification_channels_provider_unavailable',
       retryable: true,
       status: 502,
     })
     expect(down.calls()).toBe(2)
     // A long Retry-After is not waited for here: the queue retries the job later.
     const later = transport([() => response(429, '', { 'retry-after': '3600' })])
-    await expect(later.post()).rejects.toMatchObject({ code: 'nc_rate_limited', retryable: true })
+    await expect(later.post()).rejects.toMatchObject({
+      code: 'notification_channels_rate_limited',
+      retryable: true,
+    })
     expect(later.calls()).toBe(1)
     expect(later.logger.dump()).toContain('"retryAfter":3600')
     expect(later.logger.dump()).not.toContain('secret')
@@ -132,7 +146,10 @@ describe('Transport', () => {
       ],
       5,
     )
-    await expect(t.post()).rejects.toMatchObject({ code: 'nc_rate_limited', retryable: true })
+    await expect(t.post()).rejects.toMatchObject({
+      code: 'notification_channels_rate_limited',
+      retryable: true,
+    })
     expect(t.waits).toEqual([8000])
     expect(t.calls()).toBe(2)
     // The second attempt only gets what is left of the deadline.
@@ -157,7 +174,7 @@ describe('Transport', () => {
   it('refuses redirects and never retries a permanent failure', async () => {
     const redirect = transport([() => response(301, '', { location: 'http://10.0.0.1/' })])
     await expect(redirect.post()).rejects.toMatchObject({
-      code: 'nc_redirect_refused',
+      code: 'notification_channels_redirect_refused',
       retryable: false,
     })
     expect(redirect.calls()).toBe(1)
@@ -166,7 +183,9 @@ describe('Transport', () => {
         throw new HttpClientError('ssrf_blocked', 'private')
       },
     ])
-    await expect(blocked.post()).rejects.toMatchObject({ code: 'nc_blocked_address' })
+    await expect(blocked.post()).rejects.toMatchObject({
+      code: 'notification_channels_blocked_address',
+    })
     expect(blocked.calls()).toBe(1)
     const flaky = transport([
       () => {
@@ -182,15 +201,15 @@ describe('Transport', () => {
       const error = fromClientError(new HttpClientError(code as never, 'm'), 'teams')
       return `${error.code}:${error.retryable}`
     }
-    expect(map('ssrf_blocked')).toBe('nc_blocked_address:false')
-    expect(map('too_many_redirects')).toBe('nc_redirect_refused:false')
-    expect(map('timeout')).toBe('nc_timeout:true')
-    expect(map('dns_failed')).toBe('nc_network:true')
-    expect(map('connection_failed')).toBe('nc_network:true')
-    expect(map('response_too_large')).toBe('nc_provider_rejected:false')
-    expect(map('invalid_url')).toBe('nc_invalid_route:false')
+    expect(map('ssrf_blocked')).toBe('notification_channels_blocked_address:false')
+    expect(map('too_many_redirects')).toBe('notification_channels_redirect_refused:false')
+    expect(map('timeout')).toBe('notification_channels_timeout:true')
+    expect(map('dns_failed')).toBe('notification_channels_network:true')
+    expect(map('connection_failed')).toBe('notification_channels_network:true')
+    expect(map('response_too_large')).toBe('notification_channels_provider_rejected:false')
+    expect(map('invalid_url')).toBe('notification_channels_invalid_route:false')
     expect(fromClientError(new Error('x'), 'teams')).toMatchObject({
-      code: 'nc_network',
+      code: 'notification_channels_network',
       reason: 'unexpected',
     })
   })
@@ -349,6 +368,7 @@ describe('preference precedence', () => {
   ) => ({
     type: 'invoice-paid',
     label: 'Paid',
+    labelKey: 'notification-channels.types.invoice-paid',
     channels: null,
     default: true,
     locked: false,
@@ -391,16 +411,30 @@ describe('Deferral', () => {
       context: { locale: 'de' },
       ...over,
     }) as never
+  const delaying = (keeps = true): DelayingQueues => ({
+    defaultConnection: 'database',
+    keepsDelayedJobs: (name) => keeps && name !== 'sync',
+  })
+  const manager = () => ({ register: () => undefined }) as never
+  class Queued {
+    static readonly queue = { connection: 'redis', queue: 'notify' }
+    readonly data = { n: 1 }
+  }
+  class Plain {
+    readonly data = { n: 1 }
+  }
 
-  it('enqueues the same delivery at the window end, at least a minute ahead', async () => {
+  it('enqueues the same delivery at the window end plus jitter, on the class connection', async () => {
     const jobs: QueuedNotification[] = []
     const registered: unknown[] = []
-    const deferral = new Deferral(
-      () => ({ enqueue: async (job) => void jobs.push(job) }),
-      () => ({ register: (c: unknown) => void registered.push(c) }) as never,
-      () => 1_000_000,
-    )
-    const notification = { data: { n: 1 }, constructor: class {} } as never
+    const deferral = new Deferral({
+      queue: () => ({ enqueue: async (job) => void jobs.push(job) }),
+      manager: () => ({ register: (c: unknown) => void registered.push(c) }) as never,
+      queues: () => delaying(),
+      now: () => 1_000_000,
+      jitter: () => 30,
+    })
+    const notification = new Queued() as never
     expect(await deferral.defer(notification, delivery(), 'sms', 1_000_000 + 10_000)).toBe(true)
     expect(jobs[0]).toEqual({
       id: 'n1',
@@ -411,36 +445,125 @@ describe('Deferral', () => {
       locale: 'de',
       tenantId: 't1',
       afterCommit: false,
-      options: { delaySeconds: MIN_DEFER_SECONDS },
+      options: { connection: 'redis', queue: 'notify', delaySeconds: MIN_DEFER_SECONDS + 30 },
     })
-    expect(registered).toHaveLength(1)
+    expect(registered).toEqual([Queued])
     await deferral.defer(
-      notification,
+      new Plain() as never,
       delivery({ tenantId: undefined, context: {} }),
       'sms',
       1_000_000 + 7_200_000,
     )
     expect(jobs[1]).not.toHaveProperty('locale')
     expect(jobs[1]).not.toHaveProperty('tenantId')
-    expect(jobs[1]?.options).toEqual({ delaySeconds: 7200 })
+    expect(jobs[1]?.options).toEqual({ delaySeconds: 7230 })
   })
 
-  it('does nothing without a queue or a notifiable key', async () => {
-    const manager = () => ({ register: () => undefined }) as never
-    const none = new Deferral(
-      () => undefined,
-      manager,
-      () => 0,
-    )
-    expect(await none.defer({} as never, delivery(), 'sms', 0)).toBe(false)
-    const queue = new Deferral(
-      () => ({ enqueue: async () => undefined }),
-      manager,
-      () => 0,
-    )
-    expect(await queue.defer({} as never, delivery({ notifiable: undefined }), 'sms', 0)).toBe(
+  it('keeps the jitter between 0 and 10 minutes, at random by default', async () => {
+    const jobs: QueuedNotification[] = []
+    const make = (jitter?: () => number) =>
+      new Deferral({
+        queue: () => ({ enqueue: async (job) => void jobs.push(job) }),
+        manager,
+        queues: () => delaying(),
+        now: () => 0,
+        ...(jitter === undefined ? {} : { jitter }),
+      })
+    await make(() => 10_000).defer(new Plain() as never, delivery(), 'sms', 0)
+    await make(() => -5).defer(new Plain() as never, delivery(), 'sms', 0)
+    for (let i = 0; i < 20; i++) await make().defer(new Plain() as never, delivery(), 'sms', 0)
+    const delays = jobs.map((job) => job.options.delaySeconds ?? 0)
+    expect(delays[0]).toBe(MIN_DEFER_SECONDS + MAX_JITTER_SECONDS)
+    expect(delays[1]).toBe(MIN_DEFER_SECONDS)
+    for (const delay of delays) {
+      expect(delay).toBeGreaterThanOrEqual(MIN_DEFER_SECONDS)
+      expect(delay).toBeLessThanOrEqual(MIN_DEFER_SECONDS + MAX_JITTER_SECONDS)
+    }
+  })
+
+  it('refuses without a queue, a notifiable key or a connection that keeps delayed jobs', async () => {
+    const enqueue = async () => undefined
+    const build = (over: Partial<ConstructorParameters<typeof Deferral>[0]>) =>
+      new Deferral({
+        queue: () => ({ enqueue }),
+        manager,
+        queues: () => delaying(),
+        now: () => 0,
+        ...over,
+      })
+    const plain = new Plain() as never
+    expect(await build({ queue: () => undefined }).defer(plain, delivery(), 'sms', 0)).toBe(false)
+    expect(await build({}).defer(plain, delivery({ notifiable: undefined }), 'sms', 0)).toBe(false)
+    expect(await build({ queues: () => undefined }).defer(plain, delivery(), 'sms', 0)).toBe(false)
+    expect(await build({ queues: () => delaying(false) }).defer(plain, delivery(), 'sms', 0)).toBe(
       false,
     )
+    class OnSync {
+      static readonly queue = { connection: 'sync' }
+      readonly data = {}
+    }
+    expect(await build({}).defer(new OnSync() as never, delivery(), 'sms', 0)).toBe(false)
+  })
+
+  it('refuses to defer the same delivery again from inside its own enqueue', async () => {
+    const jobs: QueuedNotification[] = []
+    let inner: boolean | undefined
+    const deferral: Deferral = new Deferral({
+      queue: () => ({
+        async enqueue(job) {
+          jobs.push(job)
+          // A driver that runs the job inline would reach the pipeline (and this call) again.
+          inner = await deferral.defer(new Plain() as never, delivery(), 'sms', 0)
+        },
+      }),
+      manager,
+      queues: () => delaying(),
+      now: () => 0,
+    })
+    expect(await deferral.defer(new Plain() as never, delivery(), 'sms', 0)).toBe(true)
+    expect(inner).toBe(false)
+    expect(jobs).toHaveLength(1)
+  })
+
+  it('defers one delivery a few times at most, and never when the budget store fails', async () => {
+    const store = new MemoryCacheStore({ clock: new StepClock() })
+    const budget = new DeferralBudget(
+      () => store,
+      (value) => `h${value.length}`,
+      2,
+    )
+    const jobs: QueuedNotification[] = []
+    const deferral = new Deferral({
+      queue: () => ({ enqueue: async (job) => void jobs.push(job) }),
+      manager,
+      queues: () => delaying(),
+      now: () => 0,
+      budget,
+    })
+    const results: boolean[] = []
+    for (let i = 0; i < 3; i++)
+      results.push(await deferral.defer(new Plain() as never, delivery(), 'sms', 0))
+    expect(results).toEqual([true, true, false])
+    expect(jobs).toHaveLength(2)
+    // Another channel of the same notification has its own budget.
+    expect(await deferral.defer(new Plain() as never, delivery(), 'slack', 0)).toBe(true)
+    const broken = new DeferralBudget(
+      () => ({ increment: async () => Promise.reject(new Error('down')) }) as never,
+      (value) => value,
+    )
+    expect(await broken.take('n1', 'sms')).toBe(false)
+    expect(MAX_DEFERRALS).toBe(5)
+    expect(DEFERRAL_WINDOW_SECONDS).toBeLessThan(SENT_TTL_SECONDS)
+  })
+
+  it('tells queued classes from plain ones', () => {
+    expect(isQueuedClass(new Queued() as never)).toBe(true)
+    expect(isQueuedClass(new Plain() as never)).toBe(false)
+    class Off {
+      static readonly queue = false
+      readonly data = {}
+    }
+    expect(isQueuedClass(new Off() as never)).toBe(false)
   })
 })
 
@@ -498,7 +621,7 @@ describe('SMS providers', () => {
       fake,
     )
     await expect(provider.send(sms, context)).rejects.toMatchObject({
-      code: 'nc_provider_rejected',
+      code: 'notification_channels_provider_rejected',
       reason: 'twilio_rejected',
       status: 400,
     })
@@ -511,5 +634,182 @@ describe('SMS providers', () => {
       Body: 'hi',
       MessagingServiceSid: service,
     })
+  })
+})
+
+describe('the package resolver and the extra refused addresses', () => {
+  const fake = (v4: () => Promise<string[]>, v6: () => Promise<string[]>) => {
+    const made: { timeout: number; tries: number }[] = []
+    let cancelled = 0
+    return {
+      made,
+      cancelled: () => cancelled,
+      make: (options: { timeout: number; tries: number }): ResolverLike => {
+        made.push(options)
+        return { resolve4: v4, resolve6: v6, cancel: () => void cancelled++ }
+      },
+    }
+  }
+
+  it('asks A and AAAA once, within the timeout, and keeps what answered', async () => {
+    const both = fake(
+      async () => ['93.184.216.34'],
+      async () => ['2606:2800:220:1::1'],
+    )
+    expect(await resolveHost('hooks.slack.com', 3000, both.make)).toEqual([
+      '93.184.216.34',
+      '2606:2800:220:1::1',
+    ])
+    expect(both.made).toEqual([{ timeout: 3000, tries: 1 }])
+    const v4only = fake(
+      async () => ['93.184.216.34'],
+      async () => {
+        throw new Error('ENODATA')
+      },
+    )
+    expect(await resolveHost('x.example', 100, v4only.make)).toEqual(['93.184.216.34'])
+  })
+
+  it('fails when neither family answers', async () => {
+    const none = fake(
+      async () => {
+        throw new Error('ENOTFOUND')
+      },
+      async () => {
+        throw new Error('ENOTFOUND')
+      },
+    )
+    await expect(resolveHost('nope.invalid', 100, none.make)).rejects.toThrow('ENOTFOUND')
+    const odd = fake(
+      async () => {
+        throw 'not an error'
+      },
+      async () => [],
+    )
+    await expect(resolveHost('nope.invalid', 100, odd.make)).rejects.toThrow('no addresses')
+  })
+
+  it('bounds the DNS time by the attempt and refuses the cloud host-agent address', () => {
+    expect(dnsTimeout(10_000)).toBe(3333)
+    expect(dnsTimeout(60_000)).toBe(5000)
+    expect(dnsTimeout(30)).toBe(100)
+    expect(isExtraRefused('168.63.129.16')).toBe(true)
+    expect(isExtraRefused('::ffff:168.63.129.16')).toBe(true)
+    // Embedded in IPv6: IPv4-compatible, NAT64 and the 6to4 /48 it owns.
+    expect(isExtraRefused('::a83f:8110')).toBe(true)
+    expect(isExtraRefused('64:ff9b::a83f:8110')).toBe(true)
+    expect(isExtraRefused('2002:a83f:8110::1')).toBe(true)
+    expect(isExtraRefused('2002:a83f:8111::1')).toBe(false)
+    expect(isExtraRefused('168.63.129.17')).toBe(false)
+    expect(isExtraRefused('hooks.slack.com')).toBe(false)
+  })
+
+  const direct = (
+    resolver: (host: string) => Promise<readonly string[]>,
+    url = 'https://hooks.slack.com/services/secret',
+    answers: (() => unknown)[] = [() => response(200)],
+    extra: { readonly retryAmbiguous?: boolean } = {},
+  ) => {
+    let calls = 0
+    const seen: { resolver?: (host: string) => Promise<readonly string[]> }[] = []
+    const sut = new Transport({
+      logger: new MemoryLogger(),
+      timeoutMs: 1000,
+      attempts: 3,
+      allow: [],
+      fetcher: (async (_url: URL, options: (typeof seen)[number]) => {
+        seen.push(options)
+        return answers[Math.min(calls++, answers.length - 1)]?.()
+      }) as unknown as Fetch,
+      resolver,
+      sleep: async () => undefined,
+      now: () => 0,
+    })
+    const post = () =>
+      sut.post({ channel: 'sms', url: new URL(url), headers: {}, body: '{}', ...extra })
+    return { post, seen, calls: () => calls }
+  }
+
+  it('refuses the extra address from DNS or as a literal, before any request', async () => {
+    const viaDns = direct(async () => ['93.184.216.34', '168.63.129.16'])
+    await expect(viaDns.post()).rejects.toMatchObject({
+      code: 'notification_channels_blocked_address',
+      retryable: false,
+    })
+    expect(viaDns.calls()).toBe(0)
+    const literal = direct(async () => [], 'https://168.63.129.16/x')
+    await expect(literal.post()).rejects.toMatchObject({
+      code: 'notification_channels_blocked_address',
+    })
+    expect(literal.calls()).toBe(0)
+  })
+
+  it('hands safeFetch the one answer it resolved, and none for an IP literal', async () => {
+    const named = direct(async () => ['93.184.216.34'])
+    await named.post()
+    expect(await named.seen[0]?.resolver?.('hooks.slack.com')).toEqual(['93.184.216.34'])
+    const literal = direct(async () => [], 'https://93.184.216.34/x')
+    await literal.post()
+    expect(literal.seen[0]?.resolver).toBeUndefined()
+  })
+
+  it('retries a DNS failure, then reports it as retryable', async () => {
+    let lookups = 0
+    const flaky = direct(async () => {
+      lookups++
+      if (lookups === 1) throw new Error('ETIMEOUT')
+      return ['93.184.216.34']
+    })
+    expect((await flaky.post()).status).toBe(200)
+    const down = direct(async () => {
+      throw new Error('ETIMEOUT')
+    })
+    await expect(down.post()).rejects.toMatchObject({
+      code: 'notification_channels_network',
+      reason: 'dns_failed',
+      retryable: true,
+    })
+    expect(down.calls()).toBe(0)
+  })
+
+  it('never retries a timeout after the request went out when retryAmbiguous is false', async () => {
+    const timeout = () => {
+      throw new HttpClientError('timeout', 'slow')
+    }
+    const once = direct(async () => ['93.184.216.34'], undefined, [timeout, () => response(200)], {
+      retryAmbiguous: false,
+    })
+    await expect(once.post()).rejects.toMatchObject({
+      code: 'notification_channels_timeout',
+      reason: 'ambiguous',
+      retryable: false,
+    })
+    expect(once.calls()).toBe(1)
+    const again = direct(async () => ['93.184.216.34'], undefined, [timeout, () => response(200)])
+    expect((await again.post()).status).toBe(200)
+    // A 5xx may come after the provider took the request: not retried either. A 429 is.
+    const gateway = direct(
+      async () => ['93.184.216.34'],
+      undefined,
+      [() => response(504), () => response(200)],
+      {
+        retryAmbiguous: false,
+      },
+    )
+    await expect(gateway.post()).rejects.toMatchObject({
+      reason: 'ambiguous',
+      status: 504,
+      retryable: false,
+    })
+    expect(gateway.calls()).toBe(1)
+    const busy = direct(
+      async () => ['93.184.216.34'],
+      undefined,
+      [() => response(429), () => response(200)],
+      {
+        retryAmbiguous: false,
+      },
+    )
+    expect((await busy.post()).status).toBe(200)
   })
 })

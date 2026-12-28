@@ -39,6 +39,18 @@ export type PushData =
   | { readonly [key: string]: PushData }
 
 /**
+ * Where a push's click URL may point: app paths always; absolute URLs only on `appUrl`'s origin
+ * unless `allowExternalUrls`.
+ *
+ * @example
+ * const rules: PushLinkRules = { appUrl: 'https://app.example.com', allowExternalUrls: false }
+ */
+export interface PushLinkRules {
+  readonly appUrl?: string | undefined
+  readonly allowExternalUrls?: boolean
+}
+
+/**
  * A rendered push: the plaintext payload and its push options.
  *
  * @example
@@ -136,10 +148,11 @@ export class WebPushMessage {
    * The payload and options, or the reasons it can't be sent.
    *
    * @example
-   * const result = message.render('production')
+   * const result = message.render('production', { appUrl: 'https://app.example.com' })
    */
   render(
     environment: string,
+    links: PushLinkRules = {},
   ):
     | ({ readonly ok: true } & RenderedPush)
     | { readonly ok: false; readonly problems: readonly string[] } {
@@ -162,6 +175,20 @@ export class WebPushMessage {
     link(this.#icon, 'The icon')
     link(this.#badge, 'The badge')
     link(this.#url, 'The url')
+    // The click target: an app path or the app's own origin, so a notification can't send users
+    // to a look-alike site, unless the app allows external links on purpose.
+    if (
+      this.#url !== undefined &&
+      links.allowExternalUrls !== true &&
+      !this.#url.startsWith('/') &&
+      URL.canParse(this.#url) &&
+      (links.appUrl === undefined ||
+        !URL.canParse(links.appUrl) ||
+        new URL(this.#url).origin !== new URL(links.appUrl).origin)
+    )
+      problems.push(
+        'The url must be an app path or a URL on APP_URL (set webPush.allowExternalUrls to link elsewhere).',
+      )
     if (
       this.#ttl !== undefined &&
       (!Number.isSafeInteger(this.#ttl) || this.#ttl < 0 || this.#ttl > 2_419_200)

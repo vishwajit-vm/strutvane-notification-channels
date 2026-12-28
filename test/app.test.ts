@@ -9,7 +9,7 @@ import { PermissionProviderToken } from '@strutvane/framework/core'
 import { runInstaller } from '@strutvane/framework/devkit'
 import { describe, expect, it } from 'vitest'
 import { ChannelTestNotification, testCommand, vapidCommand } from '../src/commands.ts'
-import { CONFIG_PATH, CONFIG_SOURCE, ENV_VARS, MIGRATIONS } from '../src/install/stubs.ts'
+import { CONFIG_PATH, configSource, ENV_VARS, MIGRATIONS } from '../src/install/stubs.ts'
 import installerDefault, { installer } from '../src/installer.ts'
 import { generateVapidKeys } from '../src/push/keys.ts'
 import { preferencesScreen, SCREEN_ID } from '../src/screen.ts'
@@ -24,7 +24,7 @@ describe('provider boot', () => {
   it('refuses the log SMS driver in production unless allowed on purpose', async () => {
     // The framework wraps a provider's boot error in a ProviderError; the cause is ours.
     await expect(ncApp({ environment: 'production' })).rejects.toMatchObject({
-      cause: { code: 'nc_invalid_config' },
+      cause: { code: 'notification_channels_invalid_config' },
     })
     await expect(
       ncApp({ environment: 'production', settings: { sms: { allowLogInProduction: true } } }),
@@ -57,12 +57,15 @@ describe('provider boot', () => {
   it('refuses tenancy over tables installed without the tenant column', async () => {
     // Installed before tenancy was turned on: every team's choices would be shared.
     await expect(ncApp({ tenancy: true, tablesTenancy: false })).rejects.toMatchObject({
-      cause: { code: 'nc_invalid_config', message: expect.stringMatching(/no tenant_id column/) },
+      cause: {
+        code: 'notification_channels_invalid_config',
+        message: expect.stringMatching(/no tenant_id column/),
+      },
     })
     await expect(
       ncApp({ tenancy: true, tablesTenancy: false, engine: 'pglite' }),
     ).rejects.toMatchObject({
-      cause: { code: 'nc_invalid_config' },
+      cause: { code: 'notification_channels_invalid_config' },
     })
     await expect(ncApp({ tenancy: true })).resolves.toBeDefined()
   })
@@ -76,7 +79,10 @@ describe('provider boot', () => {
         before: (app) => app.container.value(NcFetcherToken, fetcher),
       }),
     ).rejects.toMatchObject({
-      cause: { code: 'nc_invalid_config', message: expect.stringMatching(/tests only/) },
+      cause: {
+        code: 'notification_channels_invalid_config',
+        message: expect.stringMatching(/tests only/),
+      },
     })
     await expect(
       ncApp({
@@ -84,6 +90,47 @@ describe('provider boot', () => {
         before: (app) => app.container.value(NcFetcherToken, fetcher),
       }),
     ).resolves.toBeDefined()
+  })
+
+  it('refuses a bare * host outside local and testing', async () => {
+    await expect(
+      ncApp({
+        environment: 'production',
+        settings: { channels: ['slack'], slack: { hosts: ['*'] } },
+      }),
+    ).rejects.toMatchObject({
+      cause: {
+        code: 'notification_channels_invalid_config',
+        message: expect.stringMatching(/slack\.hosts/),
+      },
+    })
+    await expect(
+      ncApp({ environment: 'local', settings: { channels: ['slack'], slack: { hosts: ['*'] } } }),
+    ).resolves.toBeDefined()
+  })
+
+  it('warns in production about texts to any country and limits counted per process', async () => {
+    const twilio = {
+      driver: 'twilio',
+      from: '+15550000000',
+      twilio: { accountSid: `AC${'a'.repeat(32)}`, authToken: FAKE_TOKEN },
+    }
+    const open = await ncApp({ environment: 'production', settings: { sms: twilio } })
+    expect(open.logger.dump()).toContain('SMS may go to any country')
+    expect(open.logger.dump()).toContain('counted per process')
+    const closed = await ncApp({
+      environment: 'production',
+      settings: { sms: { ...twilio, allowedCountries: ['+1'] } },
+      config: { cache: { default: 'db', stores: { db: { driver: 'database' } } } },
+    })
+    expect(closed.logger.dump()).not.toContain('SMS may go to any country')
+    expect(closed.logger.dump()).not.toContain('counted per process')
+    const memory = await ncApp({
+      environment: 'production',
+      settings: { channels: ['slack'] },
+      config: { cache: { default: 'fast', stores: { fast: { driver: 'memory' } } } },
+    })
+    expect(memory.logger.dump()).toContain('counted per process')
   })
 
   it('refuses an invalid config at register', async () => {
@@ -102,7 +149,7 @@ describe('provider boot', () => {
       before: (app) =>
         app.container.value(PermissionProviderToken, {
           can: async (who: { id: string } | null, permission: string) => ({
-            allowed: who?.id === '1' && permission === 'notification-channels.preferences',
+            allowed: who?.id === '1' && permission === 'notification_channels.view',
           }),
           filterFor: async () => ({ kind: 'none' }),
         } as never),
@@ -116,9 +163,14 @@ describe('provider boot', () => {
     expect(granted).toContain('/api/_notification-channels/preferences/changes')
     expect(await screensFor('2')).not.toContain(SCREEN_ID)
     expect(
-      preferencesScreen(resolveSettings({ preferences: { screenPermission: null } })),
+      preferencesScreen(resolveSettings({ permissions: { view: null } }), false),
     ).toBeUndefined()
-    expect(preferencesScreen(resolveSettings({ routes: false }))).toBeUndefined()
+    expect(preferencesScreen(resolveSettings({ routes: false }), false)).toBeUndefined()
+    const tenant = preferencesScreen(resolveSettings({ uiPath: '/settings/alerts' }), true)
+    expect(tenant?.audience).toBe('tenant')
+    expect(tenant?.permission).toBe('notification_channels.view')
+    expect(JSON.stringify(tenant)).toContain('/settings/alerts')
+    expect(preferencesScreen(resolveSettings({}), false)?.audience).toBe('any')
   })
 })
 
@@ -286,7 +338,7 @@ describe('installer', () => {
     const root = skeleton()
     const result = await runInstaller(installer, { projectRoot: root })
     expect(result.committed).toBe(true)
-    expect(read(root, CONFIG_PATH)).toBe(CONFIG_SOURCE)
+    expect(read(root, CONFIG_PATH)).toBe(configSource([]))
     for (const path of Object.values(MIGRATIONS))
       expect(read(root, path)).not.toContain('t.tenant(')
     const example = read(root, '.env.example')
@@ -319,6 +371,67 @@ describe('installer', () => {
     const answered = skeleton()
     await runInstaller(installer, { projectRoot: answered, answers: { tenancy: true } })
     expect(read(answered, MIGRATIONS.quietHours)).toContain("'tenant_id'")
+    // Preferences are per (tenant, user): every unique key starts with the tenant column.
+    expect(read(root, MIGRATIONS.preferences)).toContain(
+      "['team_id', 'notifiable_type', 'notifiable_id', 'notification_type', 'channel']",
+    )
+    expect(read(root, MIGRATIONS.quietHours)).toContain(
+      "['team_id', 'notifiable_type', 'notifiable_id']",
+    )
+    expect(read(root, MIGRATIONS.push)).toContain("['team_id', 'endpoint_hash']")
+    expect(read(off, MIGRATIONS.push)).toContain("t.unique(['endpoint_hash']")
+  })
+
+  it('writes the calling codes it was given, and says so when there are none', async () => {
+    const root = skeleton()
+    await runInstaller(installer, {
+      projectRoot: root,
+      answers: { 'allowed-countries': '+91, +44,+91' },
+    })
+    expect(read(root, CONFIG_PATH)).toContain("allowedCountries: ['+91', '+44'],")
+    expect(read(root, CONFIG_PATH)).toContain('builtIns: true,')
+    const listed = skeleton()
+    await runInstaller(installer, { projectRoot: listed, answers: { allowedCountries: ['+1'] } })
+    expect(read(listed, CONFIG_PATH)).toContain("allowedCountries: ['+1'],")
+    const none = skeleton()
+    const result = await runInstaller(installer, { projectRoot: none })
+    expect(result.messages.map((m) => m.message).join(' ')).toMatch(
+      /allowedCountries is empty.*--allowed-countries/,
+    )
+    await expect(
+      runInstaller(installer, { projectRoot: skeleton(), answers: { 'allowed-countries': '91' } }),
+    ).rejects.toThrow(/calling codes such as \+1/)
+  })
+
+  it('stops before writing anything when the app already uses one of its table names', async () => {
+    const migration = skeleton()
+    writeFileSync(
+      join(migration, 'database', 'migrations', '2025_01_01_000000_create_prefs.ts'),
+      "export default migration({ up(schema) { schema.create('notification_preferences', () => {}) } })\n",
+    )
+    await expect(runInstaller(installer, { projectRoot: migration })).rejects.toThrow(
+      /create_prefs\.ts already uses the table notification_preferences/,
+    )
+    expect(() => read(migration, CONFIG_PATH)).toThrow()
+    const model = skeleton()
+    mkdirSync(join(model, 'app', 'models'), { recursive: true })
+    writeFileSync(
+      join(model, 'app', 'models', 'push.model.ts'),
+      "export default defineModel({ table: 'notification_push_subscriptions' })\n",
+    )
+    writeFileSync(join(model, 'app', 'models', 'README.md'), "table: 'notification_quiet_hours'\n")
+    await expect(runInstaller(installer, { projectRoot: model })).rejects.toThrow(
+      /push\.model\.ts already uses the table notification_push_subscriptions/,
+    )
+    // Unrelated tables and other files are fine.
+    const other = skeleton()
+    writeFileSync(
+      join(other, 'database', 'migrations', '2025_01_01_000000_create_posts.ts'),
+      "schema.create('posts', () => {})\n",
+    )
+    await expect(runInstaller(installer, { projectRoot: other })).resolves.toMatchObject({
+      committed: true,
+    })
   })
 
   it('keeps an edited config and existing migrations, and uninstalls without deleting data', async () => {
