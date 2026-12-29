@@ -9,7 +9,7 @@ import {
   Notification,
   notifiable,
 } from '@strutvane/framework'
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import {
   ChannelDeliveryError,
@@ -417,13 +417,13 @@ describe('outbound URLs', () => {
     expect(reason('http://hooks.slack.com:8080/x', 'local')).toBeUndefined()
   })
 
-  it('matches host patterns exactly (property: a suffix never matches without a dot)', () => {
+  it('matches host patterns exactly (property: a suffix never matches without a dot)', async () => {
     expect(hostAllowed('HOOKS.slack.com', ['hooks.slack.com'])).toBe(true)
     expect(hostAllowed('example.com', ['*.example.com'])).toBe(false)
     expect(hostAllowed('anything', ['*'])).toBe(true)
     expect(isLocalEnvironment('testing')).toBe(true)
     expect(isLocalEnvironment('staging')).toBe(false)
-    fc.assert(
+    await fc.assert(
       fc.property(fc.stringMatching(/^[a-z]{1,10}$/), (label) => {
         expect(hostAllowed(`${label}example.com`, ['*.example.com'])).toBe(false)
         expect(hostAllowed(`${label}.example.com`, ['*.example.com'])).toBe(true)
@@ -464,13 +464,13 @@ describe('text and redaction', () => {
     expect(isCleanText(1, 2)).toBe(false)
   })
 
-  it('masks phone numbers and keeps only a URL origin', () => {
+  it('masks phone numbers and keeps only a URL origin', async () => {
     expect(maskPhone('+919812345678')).toBe('+91******5678')
     expect(maskPhone('+12345')).toBe('+***')
     expect(originOf('https://hooks.slack.com/services/secret')).toBe('https://hooks.slack.com')
     expect(originOf(new URL('https://a.example.com/x'))).toBe('https://a.example.com')
     expect(originOf('nope')).toBe('invalid')
-    fc.assert(
+    await fc.assert(
       fc.property(fc.stringMatching(/^\+[1-9][0-9]{7,14}$/), (phone) => {
         const masked = maskPhone(phone)
         const digits = phone.slice(1)

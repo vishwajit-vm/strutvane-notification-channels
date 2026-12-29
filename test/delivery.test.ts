@@ -5,7 +5,7 @@
  */
 import { createPublicKey, verify } from 'node:crypto'
 import { HttpClientError, MemoryCacheStore, type QueuedNotification } from '@strutvane/framework'
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { dnsTimeout, isExtraRefused, type ResolverLike, resolveHost } from '../src/http/resolver.ts'
 import { fromClientError, retryAfterSeconds, Transport } from '../src/http/transport.ts'
@@ -342,8 +342,8 @@ describe('quiet hours', () => {
     expect(isTimeZone(1)).toBe(false)
   })
 
-  it('never defers by more than a day (property)', () => {
-    fc.assert(
+  it('never defers by more than a day (property)', async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 0, max: 1439 }),
         fc.integer({ min: 0, max: 1439 }),
