@@ -359,6 +359,22 @@ describe('installer', () => {
     expect(result.messages.map((m) => m.message).join(' ')).toMatch(/can't read.*--tenancy/)
   })
 
+  it('detects tenancy in the JSON-shaped config/tenancy.ts create-strutvane writes (A-16)', async () => {
+    // create-strutvane 0.5.7 `tenancyConfig()` for a teams app, byte for byte (quoted keys).
+    const root = skeleton(
+      '// Teams: each customer company sees only its own data. Isolation: the ORM tenant scope.\n' +
+        '// `node strut migrate` and `db:seed` read this file directly, so keep it plain data.\n' +
+        '// "resolver": how a request picks its team (the in-app team switcher, or the subdomain).\n' +
+        'export default {\n  "enabled": true,\n  "column": "team_id",\n  "resolver": "switcher"\n}\n',
+    )
+    const result = await runInstaller(installer, { projectRoot: root })
+    for (const path of Object.values(MIGRATIONS)) expect(read(root, path)).toContain("'team_id'")
+    expect(result.messages.map((m) => m.message).join(' ')).not.toMatch(/can't read/)
+    const off = skeleton('export default {\n  "enabled": false,\n  "column": "tenant_id"\n}\n')
+    await runInstaller(installer, { projectRoot: off })
+    expect(read(off, MIGRATIONS.preferences)).not.toContain('t.tenant(')
+  })
+
   it('adds the tenant column when tenancy is on (comments ignored), or when answered', async () => {
     const root = skeleton(
       `// enabled: true in a comment\nexport default { enabled: true, column: 'team_id' }\n`,

@@ -92,7 +92,7 @@
     "manifestVersion": 1,
     "id": "notification-channels",
     "displayName": "Notification channels",
-    "description": "Slack, Teams, SMS and web push for notifications, with a preference centre and quiet hours",
+    "description": "Slack, Teams, SMS and web push, with user preferences",
     "category": "communication",
     "tags": [
       "notifications",
@@ -106,22 +106,64 @@
     "docs": "https://github.com/vishwajit-vm/strutvane-notification-channels#readme",
     "framework": "^0.5.0",
     "compat": "^0.5.0",
+    "commands": "./dist/cli.mjs",
     "installer": "./dist/installer.mjs",
     "installs": {
       "config": [
         "config/notification-channels.ts"
       ],
       "env": [
-        "SMS_DRIVER",
-        "SMS_FROM",
-        "TWILIO_ACCOUNT_SID",
-        "TWILIO_AUTH_TOKEN",
-        "TWILIO_API_KEY",
-        "TWILIO_API_SECRET",
-        "TWILIO_MESSAGING_SERVICE_SID",
-        "VAPID_PUBLIC_KEY",
-        "VAPID_PRIVATE_KEY",
-        "VAPID_SUBJECT"
+        {
+          "key": "SMS_DRIVER",
+          "description": "log (development: nothing is sent) or twilio",
+          "secret": false,
+          "example": "log"
+        },
+        {
+          "key": "SMS_FROM",
+          "description": "Sender number (E.164, +15551234567) or alphanumeric id",
+          "secret": false
+        },
+        {
+          "key": "TWILIO_ACCOUNT_SID",
+          "description": "Twilio account SID (AC…)",
+          "secret": false
+        },
+        {
+          "key": "TWILIO_AUTH_TOKEN",
+          "description": "Twilio auth token (or use an API key below)",
+          "secret": true
+        },
+        {
+          "key": "TWILIO_API_KEY",
+          "description": "Twilio API key SID (SK…), used with TWILIO_API_SECRET instead of the auth token",
+          "secret": true
+        },
+        {
+          "key": "TWILIO_API_SECRET",
+          "description": "The secret of that Twilio API key",
+          "secret": true
+        },
+        {
+          "key": "TWILIO_MESSAGING_SERVICE_SID",
+          "description": "Optional: send through a messaging service (MG…)",
+          "secret": false
+        },
+        {
+          "key": "VAPID_PUBLIC_KEY",
+          "description": "Web push public key: node strut notification-channels:vapid prints a pair",
+          "secret": true
+        },
+        {
+          "key": "VAPID_PRIVATE_KEY",
+          "description": "Web push private key, from the same pair",
+          "secret": true
+        },
+        {
+          "key": "VAPID_SUBJECT",
+          "description": "mailto: address or https: URL push services can reach",
+          "secret": false
+        }
       ],
       "migrations": [
         "create_notification_preferences_table",

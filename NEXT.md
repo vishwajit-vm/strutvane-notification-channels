@@ -1,5 +1,13 @@
 # NEXT: `feat/notification-channels-0.1`
 
+## `fix/installs-manifest` (2026-12-29): 0.1.1, catalogue manifest shape
+
+- `strutvane.installs.env` entries are objects (`key`, `description`, `secret`, `example` where the installer has a default) instead of bare names; Twilio auth token / API key / API secret and both VAPID keys `"secret": true`; `strutvane.description` shortened to 60 characters. Hub `check-manifest` passes.
+- New `test/manifest.test.ts` + `test/helpers/catalogue-manifest.ts`: the block against the catalogue rules (copied from the hub catalogue tool, PR #107) and against what the installer really writes. The installer still writes every key empty (it does not pass `secret: true` to `ctx.env.add`, which would generate random values)..
+- **A-16 (#11):** the installer's tenancy check missed the JSON file create-strutvane writes (`"enabled": true`). New `src/install/tenancy.ts` reads it the way the framework's generators do (comments dropped, key bare or quoted; a value set from code still warns). Shared helper proposed in framework#151.
+- **A-14 (#10):** `node strut notification-channels:vapid` / `:test` answered "Unknown command". New `src/cli.ts` (+ tsdown entry, `"commands": "./dist/cli.mjs"`): `vapid` as is; `test` boots the app and runs the provider's command. `test/cli.test.ts` runs the framework's real `runCli` against an app with the package in `node_modules`.
+- Patch changesets; version PR `release/0.1.1` stacked on the feature PR.
+
 Branch: `feat/notification-channels-0.1` (from `origin/main`, which held only README and LICENSE). RFC: hub RFC-0038, accepted and merged (hub#95, decision #168).
 
 ## Done
