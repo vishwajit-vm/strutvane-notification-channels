@@ -2,7 +2,7 @@
  * The message builders: escaping (mention and link injection), limits per part, control
  * characters (bidi overrides included), safe links, and the payload sizes the services accept.
  */
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { escapeSlack, SLACK_LIMITS, SlackMessage } from '../src/messages/slack.ts'
 import { asSmsMessage, MAX_SMS_LENGTH, SmsMessage } from '../src/messages/sms.ts'
@@ -118,8 +118,8 @@ describe('SlackMessage', () => {
     ).toBe(true)
   })
 
-  it('never leaves a raw <, > or & in any text (property)', () => {
-    fc.assert(
+  it('never leaves a raw <, > or & in any text (property)', async () => {
+    await fc.assert(
       fc.property(fc.string(), (text) => {
         const escaped = escapeSlack(text)
         expect(escaped.replaceAll(/&(amp|lt|gt);/g, '')).not.toMatch(/[<>&]/)
@@ -173,8 +173,8 @@ describe('TeamsMessage', () => {
     ])
   })
 
-  it('escapes every Markdown character (property)', () => {
-    fc.assert(
+  it('escapes every Markdown character (property)', async () => {
+    await fc.assert(
       fc.property(fc.string(), (text) => {
         const escaped = escapeTeamsMarkdown(text)
         expect(escaped.replaceAll(/\\./g, '')).not.toMatch(/[\\`*_{}[\]()#+\-.!|<>~]/)
