@@ -4,7 +4,7 @@
 
 **npm:** [`@strutvane/notification-channels`](https://www.npmjs.com/package/@strutvane/notification-channels) · **Changelog:** [CHANGELOG.md](CHANGELOG.md) · **Docs:** [strutvane-docs.vercel.app](https://strutvane-docs.vercel.app/)
 
-> **Status: 0.1 in development, not on npm yet.** Design: hub [RFC-0038](https://github.com/vishwajit-vm/strutvane/blob/main/docs/rfcs/0038-notification-channels.md) (accepted, hub#95).
+> **Status:** 0.1.0 is released on npm; changes are listed in the [CHANGELOG](CHANGELOG.md). Design: hub [RFC-0038](https://github.com/vishwajit-vm/strutvane/blob/main/docs/rfcs/0038-notification-channels.md) (accepted, hub#95).
 
 **Notification channels** for Strutvane: Slack, Microsoft Teams, SMS and web push next to the framework's mail, database and broadcast channels, plus a **preference centre** where each user turns notification types on or off per channel and sets quiet hours.
 
