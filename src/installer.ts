@@ -26,6 +26,7 @@ import {
   MIGRATIONS,
   migrationSources,
 } from './install/stubs.ts'
+import { DEFAULT_TENANT_COLUMN, readTenancy } from './install/tenancy.ts'
 import { PREFERENCES_TABLE, PUSH_TABLE, QUIET_HOURS_TABLE } from './names.ts'
 import { isCallingCode } from './settings.ts'
 
@@ -96,25 +97,20 @@ async function writeOnce(ctx: DevkitInstallContext, path: string, source: string
   else await ctx.fs.write(path, source)
 }
 
-/** Tenancy from `--tenancy`, else `config/tenancy.ts` (comments stripped before reading it). */
+/**
+ * Tenancy from `--tenancy` / `--no-tenancy`, else from `config/tenancy.ts` read as text (key bare
+ * or quoted, comments ignored; see `install/tenancy.ts`). `unsure` when the file sets `enabled`
+ * from code the text can't settle.
+ */
 async function tenancyOf(
   ctx: DevkitInstallContext,
 ): Promise<{ readonly tenancy: boolean; readonly column: string; readonly unsure: boolean }> {
-  const exists = await ctx.fs.exists('config/tenancy.ts')
-  const code = exists
-    ? (await ctx.fs.read('config/tenancy.ts'))
-        .replace(/\/\*[\s\S]*?\*\//g, '')
-        .replace(/(^|[^:'"])\/\/.*$/gm, '$1')
-    : ''
-  const column = /\bcolumn\s*:\s*['"]([a-z][a-z0-9_]{0,62})['"]/.exec(code)?.[1] ?? 'tenant_id'
+  const text = (await ctx.fs.exists('config/tenancy.ts'))
+    ? readTenancy(await ctx.fs.read('config/tenancy.ts'))
+    : { enabled: undefined, column: DEFAULT_TENANT_COLUMN, computed: false }
   const answer = ctx.answers['tenancy']
-  if (typeof answer === 'boolean') return { tenancy: answer, column, unsure: false }
-  const literal = /\benabled\s*:\s*(true|false)\b/.exec(code)?.[1]
-  return {
-    tenancy: literal === 'true',
-    column,
-    unsure: literal === undefined && /\benabled\s*:/.test(code),
-  }
+  if (typeof answer === 'boolean') return { tenancy: answer, column: text.column, unsure: false }
+  return { tenancy: text.enabled === true, column: text.column, unsure: text.computed }
 }
 
 /**

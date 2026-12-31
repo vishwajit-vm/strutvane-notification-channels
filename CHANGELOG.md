@@ -1,5 +1,12 @@
 # @strutvane/notification-channels
 
+## 0.1.1
+
+### Patch Changes
+
+- 3237c66: The package.json `strutvane` block now follows the catalogue manifest format: each `installs.env` entry is an object with `key`, `description` and `secret` (the default as `example` where there is one) instead of a bare key name. The Twilio auth token, API key and API secret and both VAPID keys are marked `"secret": true`, so the catalogue never shows a value for them, and the one-line `description` fits the catalogue's 60 characters. The installer is unchanged; a new test checks the block against the catalogue rules and against what the installer really writes to `.env` and `.env.example`.
+- 3237c66: Teams apps get the tenant column again (acceptance A-16): `install:notification-channels` now reads `config/tenancy.ts` the way the framework's generators do, so the JSON shape create-strutvane writes (`"enabled": true`, quoted keys) counts as teams on; comments are still ignored and a value set from code still warns. `node strut notification-channels:vapid` and `notification-channels:test` are now found by the CLI (acceptance A-14, package.json `strutvane.commands`); `test` boots the app and runs the provider's command.
+
 ## 0.1.0
 
 ### Minor Changes
