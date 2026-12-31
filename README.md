@@ -11,7 +11,7 @@
 | | |
 |---|---|
 | Package | `@strutvane/notification-channels` |
-| Needs | `@strutvane/framework` `^0.5.0` (peer) |
+| Needs | `@strutvane/framework` `^0.5.0 || ^0.6.0` (peer) |
 | Part of | [Strutvane](https://github.com/vishwajit-vm/strutvane), a TypeScript framework and package ecosystem for B2B apps, in the spirit of Laravel |
 | Docs | https://vishwajit-vm.github.io/strutvane-docs/ |
 | License | MIT |
