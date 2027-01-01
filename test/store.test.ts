@@ -155,9 +155,18 @@ describe.each<EngineName>(['sqlite', 'pglite'])('tenancy on %s', (engine) => {
       expect(await store.preferences(ALICE)).toHaveLength(1)
       expect(await store.subscriptions(ALICE)).toHaveLength(1)
     })
-    const rows = await t.raw(sql`SELECT tenant_id FROM notification_preferences`)
-    // PostgreSQL as the runtime role: row-level security shows nothing outside a tenant.
-    expect(rows.map((row) => row['tenant_id'])).toEqual(engine === 'pglite' ? [] : [TENANT_A])
+    const unscoped = t.raw(sql`SELECT tenant_id FROM notification_preferences`)
+    if (engine === 'pglite') {
+      // PostgreSQL as the runtime role: row-level security shows nothing outside a tenant, so
+      // framework 0.8 refuses the cross-tenant statement instead of returning no rows
+      // (framework#188).
+      await expect(unscoped).rejects.toMatchObject({
+        name: 'TenantBypassBlockedError',
+        code: 'tenant_bypass_blocked_by_rls',
+      })
+    } else {
+      expect((await unscoped).map((row) => row['tenant_id'])).toEqual([TENANT_A])
+    }
   })
 
   it('refuses to read or write outside a tenant', async () => {
