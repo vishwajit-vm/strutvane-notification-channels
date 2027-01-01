@@ -8,7 +8,7 @@ Project memory for Claude Code in this repository. Keep it short, accurate and c
 
 ## What this repo is
 
-Slack, Microsoft Teams, SMS and web push channels for the framework's notifications, plus a per-user preference centre (opt-in/out per notification type and channel, quiet hours). An **add-on**: depends only on `@strutvane/framework` (peer + dev, `^0.5.0`; dev pinned to 0.5.8) through its public subpaths, never on another add-on. Design: hub RFC-0038 (`docs/rfcs/0038-notification-channels.md`, accepted, hub#95).
+Slack, Microsoft Teams, SMS and web push channels for the framework's notifications, plus a per-user preference centre (opt-in/out per notification type and channel, quiet hours). An **add-on**: depends only on `@strutvane/framework` (peer + dev, `^0.5.0`; dev pinned to 0.8.0) through its public subpaths, never on another add-on. Design: hub RFC-0038 (`docs/rfcs/0038-notification-channels.md`, accepted, hub#95).
 
 ## Status
 
