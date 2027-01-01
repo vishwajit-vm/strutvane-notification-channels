@@ -14,7 +14,7 @@
 | Needs | `@strutvane/framework` `^0.5.0 || ^0.6.0` (peer) |
 | Part of | [Strutvane](https://github.com/vishwajit-vm/strutvane), a TypeScript framework and package ecosystem for B2B apps, in the spirit of Laravel |
 | Docs | https://vishwajit-vm.github.io/strutvane-docs/ |
-| License | MIT |
+| License | MIT © Vishwajit Mall |
 
 ## Install
 
@@ -133,3 +133,9 @@ node strut notification-channels:vapid    # prints a VAPID key pair for .env
 npm ci
 npm run ci     # lint → typecheck → tests + coverage → build
 ```
+
+## Author
+
+Strutvane is created and maintained by **Vishwajit Mall** — [@vishwajitvm](https://github.com/vishwajitvm) · vishwajitmall50@gmail.com
+
+Trademarks: see [TRADEMARKS.md](TRADEMARKS.md).
