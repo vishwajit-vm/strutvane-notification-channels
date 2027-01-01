@@ -1,6 +1,6 @@
 {
   "name": "@strutvane/notification-channels",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Slack, Microsoft Teams, SMS and web push channels for Strutvane notifications, with a per-user preference centre (opt-in/out per type and channel, quiet hours), SSRF-guarded delivery and per-channel rate limits.",
   "keywords": [
     "strutvane",
