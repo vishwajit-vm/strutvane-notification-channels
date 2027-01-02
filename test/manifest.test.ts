@@ -53,6 +53,12 @@ describe('strutvane block', () => {
     expect(block['compat']).toBe(block['framework'])
   })
 
+  it('refuses a category the hub catalogue does not know (the 0.1.4 "communication")', () => {
+    expect(manifestProblems({ ...block, category: 'communication' })).toEqual([
+      'category: must be one of the hub catalogue categories',
+    ])
+  })
+
   it('refuses env keys written as bare names (the 0.1.0 shape)', () => {
     const old = { ...block, installs: { env: ['SMS_DRIVER'] } }
     expect(manifestProblems(old)).toEqual([
