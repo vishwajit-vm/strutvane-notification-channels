@@ -34,6 +34,25 @@ export const LIMITS = {
   tag: 24,
 } as const
 
+/**
+ * The hub catalogue's categories (hub `catalogue/source.json` `categories`). The build refuses a
+ * package whose category is not one of them; `design` is only for designs, so a package may not
+ * use it.
+ */
+export const HUB_CATEGORIES: ReadonlySet<string> = new Set([
+  'operations',
+  'data',
+  'back-office',
+  'integrations',
+  'money',
+  'ai',
+  'identity',
+  'content',
+  'developer',
+  'app',
+  'core',
+])
+
 /** Keys the framework's console reads after install (the catalogue ignores them). */
 const RUNTIME_KEYS: ReadonlySet<string> = new Set([
   'allowConsole',
@@ -155,6 +174,9 @@ export function manifestProblems(
     const problem = displayTextProblem(block[field], max)
     if (problem !== undefined) report(field, problem)
   }
+  const category = block['category']
+  if (typeof category !== 'string' || !HUB_CATEGORIES.has(category))
+    report('category', 'must be one of the hub catalogue categories')
   const tags = block['tags']
   if (tags !== undefined) {
     if (!Array.isArray(tags) || tags.length > LIMITS.tags)

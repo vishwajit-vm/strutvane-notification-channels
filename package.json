@@ -97,7 +97,7 @@
     "id": "notification-channels",
     "displayName": "Notification channels",
     "description": "Slack, Teams, SMS and web push, with user preferences",
-    "category": "communication",
+    "category": "integrations",
     "tags": [
       "notifications",
       "slack",
